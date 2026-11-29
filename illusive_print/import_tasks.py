@@ -15,10 +15,12 @@ from .metadata import set_icon
 
 class ImportMixin:
     def start_import(self, paths, folder_batch=False, skipped=0):
-        if getattr(self, '_import_job', None) is not None:
-            self._import_job['cancel'].set()
-            self.status_var.set('Отмена… / Cancelling…')
+        jobs=getattr(self,'_import_jobs',[])
+        if len(jobs)>=8:
+            self.status_var.set('Очередь заполнена / Output queue is full')
             return
+        self.capture_project()
+        project=self.active_project
         paths = tuple(Path(p).resolve() for p in paths)
         policy = None
         if folder_batch and any(p.suffix.lower() in VECTOR_EXTENSIONS|{'.pdf'} for p in paths):
@@ -26,7 +28,7 @@ class ImportMixin:
         events = queue.Queue(maxsize=3)
         event = threading.Event()
         window = tk.Toplevel(self.root); window.transient(self.root); set_icon(window)
-        window.title(self.display_text('Подготовка документов…'))
+        window.title(project.name+' — '+self.display_text('Подготовка документов…'))
         label = ttk.Label(window, text=self.display_text('Подготовка документов…'), width=60)
         label.pack(padx=16,pady=10)
         bar = ttk.Progressbar(window, maximum=max(1,len(paths)), length=400)
@@ -35,17 +37,28 @@ class ImportMixin:
         window.protocol('WM_DELETE_WINDOW',event.set)
         localize_tree(window)
         job = dict(cancel=event, events=events, window=window, label=label, bar=bar,
-                   added=0, skipped=skipped, errors=[], warnings=[], existing={(p.path.resolve(),p.pdf_page) for p in self.photos})
+                   project=project,added=0, skipped=skipped, errors=[], warnings=[], existing={(p.path.resolve(),p.pdf_page) for p in project.photos})
         self._import_job = job
+        jobs.append(job);self._import_jobs=jobs
         self._interactive_background = True
+        project.state['_interactive_background']=True
         self.root._ottisk_import_pending = True
+        finished=job['finished']=threading.Event()
+        existing=frozenset(job['existing'])
+        if not hasattr(self,'_import_serial'):self._import_serial=threading.Semaphore(1)
+        serial=self._import_serial
         def emit(value):
             while not event.is_set():
                 try: events.put(value, timeout=.05); return
                 except queue.Full: pass
             raise ImportCancelled()
         def worker():
+            acquired=False
             try:
+                from .job_sources import background_priority
+                background_priority()
+                while not serial.acquire(timeout=.05):cancelled(event)
+                acquired=True
                 for number,path in enumerate(paths):
                     cancelled(event)
                     emit(('progress', number, path.name))
@@ -72,7 +85,7 @@ class ImportMixin:
                                 if pages is None: emit(('skip',)); continue
                         for page in pages:
                             cancelled(event)
-                            if (path,page) in job['existing']: emit(('skip',)); continue
+                            if (path,page) in existing: emit(('skip',)); continue
                             photo=Photo(path,pdf_page=page)
                             image=load_preview_source(photo)
                             cancelled(event)
@@ -82,16 +95,30 @@ class ImportMixin:
                     except Exception as error: emit(('error',path.name+': '+str(error)))
                 emit(('done',))
             except ImportCancelled: pass
-            finally: job['finished'].set()
-        job['finished']=threading.Event()
+            finally:
+                if acquired:serial.release()
+                finished.set()
         job['thread']=threading.Thread(target=worker,name='OttiskImport',daemon=True)
         job['thread'].start()
-        self._import_poll_job=self.root.after(16,self.poll_import)
+        if not getattr(self,'_import_poll_job',None):self._import_poll_job=self.root.after(16,self.poll_import)
+        self.render_project_tabs()
 
     def poll_import(self):
         self._import_poll_job=None
-        job=self._import_job
-        if self._closing: job['cancel'].set(); return
+        if self._closing:
+            for job in self._import_jobs:job['cancel'].set()
+            return
+        for job in list(self._import_jobs):self._poll_project_import(job)
+        self._import_job=self._import_jobs[-1] if self._import_jobs else None
+        self.root._ottisk_import_pending=bool(self._import_jobs)
+        if self._import_jobs:self._import_poll_job=self.root.after(16,self.poll_import)
+
+    def _poll_project_import(self,job):
+        project=job['project']
+        active=project is self.active_project
+        if project not in self.projects:job['cancel'].set()
+        if active:project.photos=self.photos
+        existing={(p.path,p.pdf_page) for p in project.photos}
         changed=False
         try:
             # Bounded UI work per tick, even when all documents are cached.
@@ -100,11 +127,15 @@ class ImportMixin:
                 if job['cancel'].is_set(): continue
                 if kind=='photo':
                     photo,thumb=args
-                    if (photo.path,photo.pdf_page) in job['existing']: job['skipped']+=1; continue
-                    image=ImageTk.PhotoImage(thumb,master=self.root)
-                    self.photos.append(photo); self.thumbnail_images.append(image)
-                    self._add_thumbnail(len(self.photos)-1,image)
+                    if (photo.path,photo.pdf_page) in existing: job['skipped']+=1; continue
+                    self.remember_thumbnail(photo,thumb)
+                    project.photos.append(photo)
+                    if active:
+                        image=ImageTk.PhotoImage(thumb,master=self.root)
+                        self.thumbnail_images.append(image)
+                        self._add_thumbnail(len(self.photos)-1,image)
                     job['existing'].add((photo.path,photo.pdf_page)); job['added']+=1; changed=True
+                    existing.add((photo.path,photo.pdf_page))
                 elif kind=='choose':
                     path,count,response=args
                     response.put(self.choose_pdf_import(path,count))
@@ -114,21 +145,23 @@ class ImportMixin:
                 elif kind=='error': job['errors'].append(args[0]); job['skipped']+=1
                 elif kind=='warnings': job['warnings'].extend(args[0]+': '+w for w in args[1])
         except queue.Empty: pass
-        if changed:
+        if changed and not active and project.state.get('selected',-1)<0:
+            project.state.update(selected=0,selected_rows={0},selection_anchor=0)
+        if changed and active:
             self.empty_label.pack_forget()
             if self.selected<0:
                 self.selected=0;self.selected_rows={0};self.selection_anchor=0
             self.update_selection();self.custom_preset_changed();self.refresh()
         if job['finished'].is_set() and (job['events'].empty() or job['cancel'].is_set()):
-            job['window'].destroy();self._import_job=None
-            self.root._ottisk_import_pending=False
+            job['window'].destroy();self._import_jobs.remove(job)
             self.last_import_errors=job['errors'];self.last_import_warnings=job['warnings']
-            self.status_var.set(f"Добавлено {job['added']} фото, пропущено {job['skipped']} файлов"+
-                                (' · Отменено / Cancelled' if job['cancel'].is_set() else ''))
+            status=f"Добавлено {job['added']} фото, пропущено {job['skipped']} файлов"+(' · Отменено / Cancelled' if job['cancel'].is_set() else '')
             if job['errors']:
-                self.status_var.set(self.status_var.get()+' · '+job['errors'][0])
+                status+=' · '+job['errors'][0]
                 from .diagnostics import record
                 for error in job['errors']: record('import.file.error',error=error)
             if job['warnings']: messagebox.showwarning('Предупреждения импорта','\n'.join(dict.fromkeys(job['warnings']))[:8000],parent=self.root)
+            project.settings['status_var']=status
+            if active:self.status_var.set(status)
+            self.render_project_tabs()
             return
-        self._import_poll_job=self.root.after(16,self.poll_import)

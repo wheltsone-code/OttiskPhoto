@@ -15,12 +15,12 @@ def source_key(path):
     return str(path.resolve()),stat.st_mtime_ns,stat.st_size
 
 
-@object_memo(FULL_IMAGES,'pdf-parser',lambda args,value:args[2]*3+8192)
+@object_memo(FULL_IMAGES,'pdf-parser',lambda args,value:args[2]*3+8192,thread_local=True)
 def reader(path,modified,length):
     return PdfReader(path)
 
 
-@object_memo(FULL_IMAGES,'pdf-normalized',lambda args,value:args[2]*3+8192)
+@object_memo(FULL_IMAGES,'pdf-normalized',lambda args,value:args[2]*3+8192,thread_local=True)
 def normalized_page(path,modified,length,index):
     owner=PdfWriter()
     page=owner.add_page(reader(path,modified,length).pages[index])

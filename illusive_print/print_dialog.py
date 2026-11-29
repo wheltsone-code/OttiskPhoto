@@ -1,5 +1,6 @@
 """Per-job printer settings and confirmation; workers never touch Tk."""
 import queue
+from uuid import uuid4
 import tkinter as tk
 from tkinter import ttk
 from .i18n import filedialog, messagebox, localize_tree
@@ -20,6 +21,9 @@ APP_COLOR = f"Цветом управляет {APP_NAME}"
 class PrintDialog:
     def __init__(self, app, backend=None, store=None):
         self.app = app
+        self.project = app.active_project
+        self.token = uuid4().hex
+        self.managed = False
         self.snapshot = PrintSnapshot.capture(app.photos, app.layout, app.correction, app.page)
         self.backend, self.store = backend or WindowsPrinter(), store or ProfileStore()
         self.job, self.settings, self.paper = PrintJob(), None, None
@@ -41,8 +45,9 @@ class PrintDialog:
         box.columnconfigure(1, weight=1)
         self.printer_var = tk.StringVar()
         self.color_var = tk.StringVar(value=PRINTER_COLOR)
-        self.scope_var = tk.StringVar(value="Все листы")
-        self.ppi_var = tk.StringVar(value=app.output_ppi_var.get())
+        options = self.project.print_options
+        self.scope_var = tk.StringVar(value=options.get('scope',"Все листы"))
+        self.ppi_var = tk.StringVar(value=options.get('ppi',app.output_ppi_var.get()))
         self.icc_var = tk.StringVar()
         self.summary_var = tk.StringVar()
         self.problem_var = tk.StringVar()
@@ -107,17 +112,28 @@ class PrintDialog:
         self.scope_var.trace_add("write", self.update_summary)
         if printers:
             default = self.backend.default()
-            self.printer_var.set(default if default in printers else printers[0])
+            previous = options.get('printer', default)
+            self.printer_var.set(previous if previous in printers else printers[0])
+            saved = options.get('devmode')
+            if saved and self.printer_var.get()==options.get('printer'):
+                from .windows_print import restore_devmode
+                try:
+                    self.settings=restore_devmode(saved,self.settings)
+                    self.inspect_current()
+                except (ValueError,TypeError,AttributeError):pass
+            self.color_var.set(options.get('colour',PRINTER_COLOR))
+            if options.get('icc'):self.icc_var.set(options['icc'])
         else:
             self.problem_var.set("В Windows нет доступных принтеров. Установите драйвер и откройте диалог заново. " + printer_error)
         self.color_changed()
+        self.window._owned_variables=[v for v in vars(self).values() if isinstance(v,tk.Variable)]
         self.window.grab_set()
         self._poll_job = self.window.after(70, self.poll)
         localize_tree(self.window)
 
     def destroyed(self, event):
         if event.widget == self.window:
-            self.job.cancel()
+            if not self.managed:self.job.cancel()
             if self._poll_job:
                 self.window.after_cancel(self._poll_job)
                 self._poll_job = None
@@ -162,7 +178,7 @@ class PrintDialog:
         self.icc_var.set(str(path) if path else "")
 
     def properties(self):
-        if self.job.state in ("preparing", "sending", "sent") or self.settings is None:
+        if self.job.state in ("queued", "preparing", "sending", "sent") or self.settings is None:
             return
         try:
             returned = self.backend.properties(self.window.winfo_id(), self.printer_var.get(), self.settings)
@@ -176,7 +192,7 @@ class PrintDialog:
         self.update_summary()
 
     def choose_profile(self):
-        if self.job.state in ("preparing", "sending", "sent"):
+        if self.job.state in ("queued", "preparing", "sending", "sent"):
             return
         path = filedialog.askopenfilename(parent=self.window, title="Выбрать выходной ICC",
                                           filetypes=[("Цветовые профили", "*.icc *.icm")])
@@ -232,9 +248,9 @@ class PrintDialog:
             self.override_box.grid_remove()
         valid = self.settings is not None and self.paper is not None and not mismatch
         valid &= self.color_var.get() != APP_COLOR or self.profile is not None
-        valid &= self.job.state not in ("preparing", "sending", "sent")
+        valid &= self.job.state not in ("queued", "preparing", "sending", "sent")
         self.confirm_button.configure(state="normal" if valid else "disabled")
-        manual_valid = (self.settings is not None and self.job.state not in ('preparing', 'sending', 'sent')
+        manual_valid = (self.settings is not None and self.job.state not in ('queued', 'preparing', 'sending', 'sent')
                         and (self.color_var.get() != APP_COLOR or self.profile is not None))
         self.override_button.configure(state='normal' if manual_valid else 'disabled')
         self.return_properties_button.configure(state='normal' if self.settings is not None and manual_valid else 'disabled')
@@ -244,7 +260,7 @@ class PrintDialog:
         return self.confirm(manual=True)
 
     def confirm(self, manual=False):
-        if self._confirming or self.job.state in ("preparing", "sending", "sent"):
+        if self._confirming or self.managed or self.job.state in ("queued", "preparing", "sending", "sent"):
             return "break"
         self.update_summary()
         if (self.override_button if manual else self.confirm_button).cget("state") == "disabled":
@@ -279,15 +295,40 @@ class PrintDialog:
             self.problem_var.set(str(error))
             return "break"
         self.app.output_ppi_var.set(self.ppi_var.get())
-        options = {'allow_driver_settings': True} if manual else {}
-        if self.job.start(self.snapshot, self.current, int(self.ppi_var.get()), self.backend,
-                          self.printer_var.get(), self.settings, profile, **options):
+        try:
+            from .windows_print import save_devmode
+            print_options=dict(printer=self.printer_var.get(),ppi=self.ppi_var.get(),
+                scope=self.scope_var.get(),colour=self.color_var.get(),icc=self.icc_var.get(),
+                devmode=save_devmode(self.settings))
+            task = self.app.output_manager.submit_print(self.project.uid,self.project.name,self.snapshot,
+                self.current,int(self.ppi_var.get()),self.backend,self.printer_var.get(),self.settings,
+                profile,manual=manual,token=self.token)
+            self.settings = task.settings
+            self.job = task.job
+            self.task = task
+            self.managed = True
+            self.project.print_options=print_options
+        except Exception as error:
+            self.problem_var.set(str(error));return 'break'
+        if self.managed:
             self.confirm_button.configure(state="disabled")
             self.override_button.configure(state='disabled')
             self.return_properties_button.configure(state='disabled')
             for widget in self.inputs:
                 widget.configure(state="disabled")
             self.progress_var.set("Подготовка листов…")
+            if self._poll_job:self.window.after_cancel(self._poll_job);self._poll_job=None
+            self.window.grab_release()
+            self.window.withdraw()
+            self.app._print_dialog=None
+            dialogs=getattr(self.app,'_submitted_dialogs',[])
+            # Keep a small UI-owned history; never let a worker own Tk objects.
+            for previous in list(dialogs[:-15]):
+                if previous.job.state in ('sent','error','cancelled'):
+                    if previous.window.winfo_exists():previous.window.destroy()
+                    dialogs.remove(previous)
+            dialogs.append(self);self.app._submitted_dialogs=dialogs
+            self.app.render_project_tabs()
         return "break"
 
     def poll(self):
@@ -314,6 +355,9 @@ class PrintDialog:
         self._poll_job = self.window.after(70, self.poll)
 
     def close(self):
+        if self.managed:
+            self.window.destroy()
+            return 'break'
         if self.job.state == "preparing":
             if self.job.cancel():
                 self.progress_var.set("Отмена подготовки… Задание не будет создано.")

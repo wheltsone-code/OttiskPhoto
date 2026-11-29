@@ -1,0 +1,32 @@
+[
+  {
+    "printer": "Adobe PDF",
+    "submitted": false,
+    "configure": true,
+    "private_bytes_preserved": true,
+    "public_fields_preserved": true,
+    "paper_mm": [
+      209.97333333333333,
+      297.0318333333333
+    ],
+    "scale": 100,
+    "copies": 1,
+    "mismatch": "",
+    "driver_version": 1539
+  },
+  {
+    "printer": "Canon G3010 series",
+    "submitted": false,
+    "configure": true,
+    "private_bytes_preserved": true,
+    "public_fields_preserved": true,
+    "paper_mm": [
+      209.97333333333333,
+      296.9683333333333
+    ],
+    "scale": 100,
+    "copies": 1,
+    "mismatch": "",
+    "driver_version": 3082
+  }
+]

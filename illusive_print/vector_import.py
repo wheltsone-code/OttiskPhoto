@@ -19,6 +19,8 @@ from .resources import RESOURCES, MiB, working_budget
 VECTOR_EXTENSIONS = {'.svg', '.ai', '.eps', '.cdr'}
 _serial = threading.Lock()  # PDFium and converters have substantial working sets.
 _ready = {}
+_source_prepared = {}
+_source_prepared_lock = threading.Lock()
 
 
 class ImportCancelled(Exception):
@@ -219,7 +221,7 @@ def module_manifest(path,modified,length):
     return Path(path).read_text('utf-8-sig')
 
 
-def prepare_document(path, event=None):
+def _prepare_document(path, event=None):
     path = Path(path).resolve(); cancelled(event)
     kind = identify(path)
     if kind == 'ai-pdf':
@@ -303,6 +305,34 @@ def prepare_document(path, event=None):
             _ready[key]=result
             return result
     finally: _serial.release()
+
+
+def prepare_document(path, event=None):
+    result = _prepare_document(path, event)
+    source = Path(path).resolve()
+    stat = source.stat()
+    with _source_prepared_lock:
+        _source_prepared[(source,stat.st_mtime_ns,stat.st_size)] = result.path
+    return result
+
+
+def retain_prepared_sources(paths):
+    """Small metadata references follow open projects, never an image-count cap."""
+    retained={Path(path).resolve() for path in paths}
+    with _source_prepared_lock:
+        for key in tuple(_source_prepared):
+            if key[0] not in retained:_source_prepared.pop(key,None)
+
+
+def fixed_document(path):
+    """Already imported PDF for a job; never convert or re-evaluate fonts on Tk."""
+    source=Path(path).resolve()
+    if source.suffix.lower() not in VECTOR_EXTENSIONS:return source
+    stat=source.stat()
+    with _source_prepared_lock:ready=_source_prepared.get((source,stat.st_mtime_ns,stat.st_size))
+    if ready is None or not ready.is_file():
+        raise ValueError('Документ изменился: повторите импорт / Document changed: import it again')
+    return ready
 
 
 def document_pdf(path):

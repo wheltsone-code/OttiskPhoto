@@ -8,6 +8,25 @@ from tkinter import ttk, filedialog as native_files, messagebox as native_messag
 
 
 EN = {
+    'Проект':'Project', '(копия)':'(copy)', 'Новый проект':'New project',
+    'Переименовать проект':'Rename project', 'Название проекта':'Project name',
+    'Дублировать проект':'Duplicate project', 'Закрыть проект':'Close project',
+    'Закрыть проект? Фоновые задания продолжат работу.':'Close this project? Background jobs will continue.',
+    'Очередь':'Queue', 'Очередь заданий':'Job queue', 'Листов':'Sheets',
+    'Состояние':'Status', 'Прогресс':'Progress', 'Ожидает':'Queued',
+    'Подготовка':'Preparing', 'Передача в Windows':'Sending to Windows',
+    'Запись PDF':'Writing PDF', 'PDF сохранён':'PDF saved', 'Ошибка':'Error',
+    'Отменено':'Cancelled', 'Отменить задание':'Cancel job',
+    'Передано спулеру; физическая печать не подтверждена':'Sent to spooler; physical printing is unconfirmed',
+    'PDF готов; файл назначения недоступен':'PDF ready; destination is unavailable',
+    'Запрошена отмена в Windows':'Cancellation requested in Windows',
+    'Сохранить подготовленный PDF…':'Save prepared PDF…',
+    'Восстановление сессии':'Session recovery',
+    'Восстановить проекты после незавершённого сеанса?':'Restore projects from an interrupted session?',
+    'Недоступные исходные файлы':'Unavailable source files',
+    'Закрыть приложение':'Close application',
+    'Есть фоновые задания. Закрытие отменит подготовку; уже переданные Windows задания не отзываются. Закрыть приложение?':
+        'Background jobs are active. Closing cancels preparation; jobs already handed to Windows are not recalled. Close the application?',
     '↔ Отразить':'↔ Mirror', '↕ Отразить':'↕ Flip',
     'Поменять местами левую и правую стороны':'Swap left and right sides',
     'Поменять местами верх и низ':'Swap top and bottom sides',

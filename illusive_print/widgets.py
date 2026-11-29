@@ -13,12 +13,18 @@ PINK = "#FD3977"
 
 
 def ellipsize(widget, text, width):
+    key=(text,width,str(widget.cget('font')),float(widget.tk.call('tk','scaling')))
+    cached=getattr(widget,'_ellipsis_cache',None)
+    if cached and cached[0]==key:return cached[1]
     font = tkfont.Font(font=widget.cget("font"))
     if font.measure(text) <= width:
+        widget._ellipsis_cache=(key,text)
         return text
     while text and font.measure(text + "…") > width:
         text = text[:-1]
-    return text + "…"
+    result=text+'…'
+    widget._ellipsis_cache=(key,result)
+    return result
 
 
 class CapsuleButton(tk.Canvas):
@@ -188,8 +194,10 @@ class RoundedCombo(CapsuleButton):
         self.configure(state=state)
 
     def _sync(self, *_):
-        self.text = self.display_value(self.variable.get()) + "  ▾"
-        self.redraw()
+        text = self.display_value(self.variable.get()) + "  ▾"
+        if text!=self.text:
+            self.text=text
+            self.redraw()
 
     def display_value(self, value):
         return getattr(self, "format_value", lambda v: ui_text(self, v))(value)

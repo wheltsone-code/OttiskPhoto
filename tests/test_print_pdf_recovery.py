@@ -109,7 +109,7 @@ class DriverAndUnitsTests(unittest.TestCase):
                 d.confirm_override()
                 d.confirm_override()
                 d.confirm()
-            self.pump(lambda:d.job.state in ('preparing','sending'))
+            self.pump(lambda:d.job.state in ('queued','preparing','sending'))
             self.assertEqual(d.job.state,'sent')
             self.assertEqual(backend.manual,[True])
             self.assertEqual(len(backend.calls),1)

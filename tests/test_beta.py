@@ -270,12 +270,13 @@ class BetaDialogTests(unittest.TestCase):
         dialog.confirm()
         dialog.confirm()  # duplicate Enter/handler path is also blocked
         deadline = time.monotonic() + 15
-        while dialog.job.state in ("preparing", "sending") and time.monotonic() < deadline:
+        while dialog.job.state in ("queued", "preparing", "sending") and time.monotonic() < deadline:
             self.root.update()
             time.sleep(.01)
         self.assertEqual(dialog.job.state, "sent")
         self.assertEqual(len(self.backend.calls), 1)
-        self.assertIs(self.backend.calls[0][1], previous)
+        self.assertEqual(self.backend.calls[0][1], previous)
+        self.assertIsNot(self.backend.calls[0][1], previous)  # immutable per-job copy
         self.assertEqual(self.backend.calls[0][5], ["1.bmp"])
         dialog.confirm_button.invoke()
         self.assertEqual(len(self.backend.calls), 1)

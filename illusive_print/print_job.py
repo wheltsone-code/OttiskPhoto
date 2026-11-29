@@ -1,5 +1,5 @@
 """Testable, single-submit print lifecycle, with no Windows calls while rendering."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, replace, fields, FrozenInstanceError
 from pathlib import Path
 import queue
 import tempfile
@@ -11,18 +11,37 @@ from .metadata import APP_NAME
 from .windows_print import PrintCancelled
 
 
+class JobPhoto(Photo):
+    """Read-only Photo interface for the existing render/geometry functions."""
+    def __init__(self, **values):
+        super().__init__(**values)
+        object.__setattr__(self, '_sealed', True)
+
+    def __setattr__(self, name, value):
+        if getattr(self, '_sealed', False):raise FrozenInstanceError(name)
+        object.__setattr__(self, name, value)
+
+    @classmethod
+    def capture(cls, photo, path):
+        values={f.name:getattr(photo,f.name) for f in fields(Photo)}
+        return cls(**{**values,'path':path})
+
+
 @dataclass(frozen=True)
 class PrintSnapshot:
     photos: tuple[Photo, ...]
     layout: Layout
     correction: Correction
     current_page: int
+    original_paths: tuple[Path, ...] = ()
 
     @classmethod
     def capture(cls, photos, layout, correction, page):
+        from .vector_import import fixed_document
         layout = replace(layout, driver_margins=None)
-        validate_output(photos, layout)
-        return cls(tuple(replace(p) for p in photos), layout, correction, page)
+        fixed=tuple(JobPhoto.capture(p,fixed_document(p.path)) for p in photos)
+        validate_output(fixed, layout)
+        return cls(fixed, layout, correction, page, tuple(p.path.resolve() for p in photos))
 
     def pages(self, current):
         count = page_count(self.photos, self.layout)
@@ -49,6 +68,9 @@ class PrintJob:
         self.lock = threading.Lock()
         self.cancelled = threading.Event()
         self.state = "idle"
+        self.progress = 0
+        self.total = 0
+        self.job_id = None
 
     def start(self, snapshot, current, ppi, backend, printer, settings, profile: OutputProfile | None,
               allow_driver_settings=False):
@@ -62,7 +84,7 @@ class PrintJob:
 
     def cancel(self):
         with self.lock:
-            if self.state == "preparing":
+            if self.state in ("idle", "queued", "preparing"):
                 self.cancelled.set()
                 return True
             return False
@@ -72,6 +94,7 @@ class PrintJob:
             if ppi not in (300, 600):
                 raise ValueError("Выберите 300 или 600 ppi.")
             pages = snapshot.pages(current)
+            self.total = len(pages)
             if not pages:
                 raise ValueError("В заказе нет листов.")
             with tempfile.TemporaryDirectory(prefix="ottisk-print-") as folder:
@@ -87,6 +110,7 @@ class PrintJob:
                     image.save(path)  # fast disk spool, one full page in memory
                     image.close()
                     paths.append(path)
+                    self.progress = index + 1
                 with self.lock:
                     cancelled = self.cancelled.is_set()
                     if cancelled:
@@ -96,8 +120,9 @@ class PrintJob:
                     return
                 options = {'allow_driver_settings': True} if allow_driver_settings else {}
                 job_id = backend.submit(printer, settings, paths, snapshot.layout, profile is not None,
-                                        f"{APP_NAME} · {len(pages)} листов", before_start=self.commit, **options)
+                                        getattr(self,'title',f"{APP_NAME} · {len(pages)} листов"), before_start=self.commit, **options)
                 self.state = "sent"
+                self.job_id = job_id
                 suffix = f" · задание {job_id}" if job_id else ""
                 self.events.put(("sent", "Отправлено в очередь печати" + suffix))
         except PrintCancelled:

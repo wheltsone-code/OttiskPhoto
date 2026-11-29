@@ -29,6 +29,7 @@ class CurvesEditor:
         ttk.Label(self.window, text="Кривые RGB", font=("Segoe UI", 13, "bold")).pack(anchor="w", padx=14, pady=(10, 5))
         ttk.Label(self.window, textvariable=app.color_scope_var, style="Muted.TLabel").pack(anchor="w", padx=14)
         self.gamma_var = tk.StringVar()
+        self.window._owned_variables=[self.gamma_var]
         ttk.Label(self.window, textvariable=self.gamma_var, style="Muted.TLabel").pack(anchor="w", padx=14)
         self.canvas = tk.Canvas(self.window, width=320, height=294, bg="#faf8fa", highlightthickness=0, takefocus=True)
         self.canvas.pack(padx=6)

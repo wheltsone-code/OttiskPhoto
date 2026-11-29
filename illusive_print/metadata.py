@@ -3,7 +3,7 @@ from pathlib import Path
 import tkinter as tk
 
 APP_NAME = "Оттиск Фото"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 
 

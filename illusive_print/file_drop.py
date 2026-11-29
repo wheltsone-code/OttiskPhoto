@@ -1,22 +1,23 @@
 """TkDnD owns native OLE lifetime; paths are parsed by Tcl, never by spaces."""
 from pathlib import Path
 import traceback
+import weakref
 from tkinterdnd2 import DND_FILES, COPY, REFUSE_DROP
 from .diagnostics import record
 
 
 class ExplorerDrop:
-    def __init__(self, root, receive):
+    def __init__(self, root, receive, register_root=True):
         self.root, self.receive = root, receive
-        self.targets = []
-        self.register(root)
+        self.targets = weakref.WeakSet()
+        if register_root:self.register(root)
 
     def register(self, widget):
         widget.drop_target_register(DND_FILES)
         widget.dnd_bind('<<Drop>>', self.drop)
         widget.dnd_bind('<<DropEnter>>', self.enter)
         widget.dnd_bind('<<DropLeave>>', self.leave)
-        self.targets.append(widget)
+        self.targets.add(widget)
 
     def enter(self, event):
         if event.widget.winfo_class() == 'Canvas':

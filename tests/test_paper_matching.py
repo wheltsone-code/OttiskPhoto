@@ -104,14 +104,15 @@ class PaperMatchingTests(unittest.TestCase):
                     dialog.confirm()
                     dialog.confirm()
                     deadline = time.monotonic()+20
-                    while dialog.job.state in ('preparing','sending') and time.monotonic()<deadline:
+                    while dialog.job.state in ('queued','preparing','sending') and time.monotonic()<deadline:
                         root.update()
                         time.sleep(.01)
                     prompt.assert_not_called()
                 self.assertEqual(dialog.job.state,'sent')
                 self.assertEqual(backend.configures,1)
                 self.assertEqual(len(backend.calls),1)
-                self.assertIs(backend.calls[0][1],selected)
+                self.assertEqual(backend.calls[0][1],selected)
+                self.assertIsNot(backend.calls[0][1],selected)
                 self.assertEqual(backend.calls[0][3],original_layout)
                 self.assertEqual(app.layout,original_layout)
                 self.assertEqual(app.photos[0],original_photo)

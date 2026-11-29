@@ -90,11 +90,14 @@ def image_memo(cache,namespace):
     return decorate
 
 
-def object_memo(cache,namespace,cost):
+def object_memo(cache,namespace,cost,thread_local=False):
     def decorate(function):
         @wraps(function)
         def read(*args):
-            key=(namespace,*args)
+            if thread_local:
+                from threading import get_ident
+                key=(namespace,get_ident(),*args)
+            else:key=(namespace,*args)
             value=cache.get(key)
             if value is None:
                 value=function(*args)

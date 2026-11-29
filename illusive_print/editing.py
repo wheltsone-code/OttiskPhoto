@@ -26,6 +26,13 @@ class EditingMixin:
         self.root.bind("<Escape>", self.cancel_drag)
 
     def control_key(self, event):
+        if hasattr(self,'projects'):
+            if event.keycode==9 and self.root.tk.call('tk','windowingsystem')=='win32':
+                self.cycle_project(-1 if event.state&1 else 1);return 'break'
+            actions={78:self.new_project,79:self.add_dialog,87:self.close_project,80:self.print_order}
+            action=actions.get(event.keycode) if self.root.tk.call('tk','windowingsystem')=='win32' else None
+            if action:
+                action();return 'break'
         # Windows reports a different keysym under a Cyrillic keyboard layout.
         # VK_Z=90 remains the same physical shortcut in either layout.
         if (str(event.keysym).lower() in ("z", "cyrillic_ya")

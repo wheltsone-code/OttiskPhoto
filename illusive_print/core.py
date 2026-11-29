@@ -1064,12 +1064,14 @@ class PreparedPDF:
 
 @working_budget(lambda destination,photos,layout,correction,ppi=300,app_name=APP_NAME,**kw: round(layout.paper_width*ppi/25.4)*round(layout.paper_height*ppi/25.4)*12)
 def export_pdf(destination: Path, photos: list[Photo], layout: Layout, correction: Correction, ppi: int = 300,
-               app_name: str = APP_NAME) -> int:
+               app_name: str = APP_NAME, cancel=None, progress=None, before_commit=None) -> int:
     """Export original-resolution corrected images, with millimetre PDF clips.
 
     Write atomically so errors cannot leave a truncated PDF at the target path.
     Cut lines/marks are vector paths; preview selection is never exported.
     """
+    from .job_sources import check_output_cancelled, OutputCancelled
+    check_output_cancelled(cancel)
     validate_output(photos, layout)
     if ppi not in (300, 600):
         raise ValueError("Разрешение вывода должно быть 300 или 600 ppi.")
@@ -1099,6 +1101,7 @@ def export_pdf(destination: Path, photos: list[Photo], layout: Layout, correctio
     def vector_jobs():
         from .vector_pdf import raster_reason
         for page in range(page_count(photos,layout)):
+            check_output_cancelled(cancel)
             items=[(p,(planned.reference or cell) if planned else cell,paint,auto,planned.source_box if planned else 'trim') for p,cell,paint,auto,planned in slots_for_page(page) if p.pdf_page is not None and not raster_reason(p,correction)]
             if items:yield page,items
     def final_segments(page):return layout.output_segments(page,len(page_items(photos,layout,page)))
@@ -1107,11 +1110,14 @@ def export_pdf(destination: Path, photos: list[Photo], layout: Layout, correctio
         pdf.setTitle(app_name)
         pdf.setCreator(f"{app_name} {VERSION} · {ppi} ppi")
         for page in range(page_count(photos, layout)):
+            check_output_cancelled(cancel)
+            if progress: progress(page, page_count(photos, layout))
             page_has_vectors=False
             items = page_photos(photos, layout, page)
             from .production_geometry import render_placement
             slots=slots_for_page(page)
             for slot_index,(photo, cell, paint, autorotate, planned) in enumerate(slots):
+                check_output_cancelled(cancel)
                 if layout.card:
                     card_cell=layout.cells(limit=len(items))[slot_index]
                     pdf.setFillColorRGB(1, 1, 1)
@@ -1143,12 +1149,15 @@ def export_pdf(destination: Path, photos: list[Photo], layout: Layout, correctio
                 for x0, y0, x1, y1 in final_segments(page):
                     pdf.line(x0 * mm, (ph - y0) * mm, x1 * mm, (ph - y1) * mm)
             pdf.showPage()
+        check_output_cancelled(cancel)
         pdf.save()
         _tag_srgb_pdf(Path(temporary), tagged, layout.page_size,output_intent=not has_vectors)
         if has_vectors:
             from .vector_pdf import attach_vectors
             attach_vectors(tagged,vector_output,vector_jobs(),ph,lambda page:final_segments(page) if page in pending_mark_pages else ())
             os.replace(vector_output,tagged)
+        check_output_cancelled(cancel)
+        if before_commit is not None and not before_commit(): raise OutputCancelled()
         prepared = PreparedPDF(tagged, page_count(photos, layout))
         prepared.commit(destination)
     finally:

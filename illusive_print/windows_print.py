@@ -90,6 +90,36 @@ def clone_devmode(source):
     return result
 
 
+def save_devmode(source):
+    """JSON-safe per-project DEVMODE including opaque vendor bytes."""
+    if not hasattr(source,'DriverExtra'):return None
+    import base64
+    values={}
+    for name in dir(source):
+        if name.startswith('_') or name in ('Clear','DriverData','DriverExtra','Size'):continue
+        value=getattr(source,name)
+        if isinstance(value,(int,str)):values[name]=value
+    return dict(values=values,extra=source.DriverExtra,size=source.Size,
+                private=base64.b64encode(source.DriverData).decode('ascii'))
+
+
+def restore_devmode(data, current):
+    import base64
+    # Driver upgrades invalidate opaque private layouts; use newly configured
+    # settings rather than passing an old vendor blob to an incompatible driver.
+    if not hasattr(current,'DriverExtra'):raise ValueError('Not a native DEVMODE')
+    values=data['values']
+    for name in ('DriverVersion','SpecVersion','DeviceName'):
+        if values.get(name)!=getattr(current,name):raise ValueError('Driver changed')
+    if data['size']!=current.Size or data['extra']!=current.DriverExtra:raise ValueError('Driver layout changed')
+    result=clone_devmode(current)
+    for name,value in values.items():
+        if name!='Fields' and hasattr(result,name):setattr(result,name,value)
+    result.DriverData=base64.b64decode(data['private'],validate=True)
+    result.Fields=values['Fields']
+    return result
+
+
 class WindowsPrinter:
     def __init__(self):
         import win32print
@@ -103,6 +133,13 @@ class WindowsPrinter:
             return self.api.GetDefaultPrinter()
         except Exception:
             return ""
+
+    def cancel_job(self, name, job_id):
+        handle = self._open(name)
+        try:
+            self.api.SetJob(handle, job_id, 0, None, self.api.JOB_CONTROL_CANCEL)
+        finally:
+            self.api.ClosePrinter(handle)
 
     def configure(self, name, layout):
         handle = self._open(name)

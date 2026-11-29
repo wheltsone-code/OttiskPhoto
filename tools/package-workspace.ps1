@@ -1,0 +1,50 @@
+param([string]$Version = '1.3.0')
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$projectRoot = Split-Path $PSScriptRoot -Parent
+$distribution = Join-Path $projectRoot 'dist'
+$executable = Join-Path $distribution 'OttiskPhoto.exe'
+$baseArchive = Join-Path $distribution 'OttiskPhoto-1.2.0-Windows-x64.zip'
+$targetArchive = Join-Path $distribution "OttiskPhoto-$Version-Windows-x64.zip"
+if ($Version -ne '1.3.0') { throw 'Review the base runtime and release notes before packaging another version.' }
+if ((Get-Item -LiteralPath $executable).VersionInfo.ProductVersion -ne $Version) { throw 'EXE version mismatch' }
+Copy-Item -LiteralPath $baseArchive -Destination $targetArchive -Force
+$archive = [IO.Compression.ZipFile]::Open($targetArchive, [IO.Compression.ZipArchiveMode]::Update)
+try {
+    $releaseFiles = @{
+        'OttiskPhoto.exe' = $executable
+        'MULTIPROJECT_REPORT.md' = Join-Path $projectRoot 'MULTIPROJECT_REPORT.md'
+        'MULTIPROJECT_PLAN.md' = Join-Path $projectRoot 'MULTIPROJECT_PLAN.md'
+    }
+    foreach ($name in $releaseFiles.Keys) {
+        $entry = $archive.GetEntry($name)
+        if ($entry) { $entry.Delete() }
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $releaseFiles[$name], $name)
+    }
+    $readme = $archive.GetEntry('README.txt')
+    if ($readme) { $readme.Delete() }
+    $entry = $archive.CreateEntry('README.txt')
+    $writer = [IO.StreamWriter]::new($entry.Open(), [Text.UTF8Encoding]::new($false))
+    try {
+        $writer.Write(([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'WORKSPACE_RELEASE_README.txt'), [Text.Encoding]::UTF8)).Replace('{{VERSION}}', $Version))
+    } finally { $writer.Dispose() }
+} finally { $archive.Dispose() }
+$archive = [IO.Compression.ZipFile]::OpenRead($targetArchive)
+try {
+    foreach ($name in @('OttiskPhoto.exe','import-module/inkscape/bin/inkscape.com','import-module/ghostscript/bin/gswin64c.exe')) {
+        if (!$archive.GetEntry($name)) { throw "Missing package component: $name" }
+    }
+    $stream = $archive.GetEntry('OttiskPhoto.exe').Open()
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try { $archivedHash = [BitConverter]::ToString($hasher.ComputeHash($stream)).Replace('-','') }
+    finally { $stream.Dispose(); $hasher.Dispose() }
+    if ($archivedHash -ne (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash) { throw 'Archived EXE differs from tested EXE' }
+} finally { $archive.Dispose() }
+$hashLines = foreach ($path in @($executable,$targetArchive)) {
+    $hash = Get-FileHash -LiteralPath $path -Algorithm SHA256
+    '{0}  {1}' -f $hash.Hash.ToLowerInvariant(), [IO.Path]::GetFileName($path)
+}
+$hashLines | Set-Content -LiteralPath (Join-Path $distribution "CHECKSUMS-$Version.txt") -Encoding ASCII
+Get-Item -LiteralPath $executable,$targetArchive | Select-Object Name,Length
+$hashLines

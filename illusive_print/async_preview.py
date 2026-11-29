@@ -24,6 +24,9 @@ class AsyncPreviewMixin:
         self._preview_ready_key = None
         if self._preview_worker is not None:
             self._preview_worker.invalidate()
+            try:
+                while True:self._preview_worker.results.get_nowait()
+            except queue.Empty:pass
         if self._preview_poll_job is not None:
             self.root.after_cancel(self._preview_poll_job)
             self._preview_poll_job = None

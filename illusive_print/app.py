@@ -27,6 +27,8 @@ from .duplex_ui import FoldingMixin
 from .round_scrollbar import RoundScrollbar
 from .async_preview import AsyncPreviewMixin
 from .import_tasks import ImportMixin
+from .workspace import WorkspaceMixin
+from .output_ui import OutputUIMixin
 from .preview import PreviewRenderer, load_preview_source
 from .widgets import CapsuleButton, NumberSpin, TickScale, ToolTip, ellipsize, RoundedCombo, CheckMark, FoldSection, LockButton
 from .metadata import APP_NAME, VERSION, set_icon, ASSETS
@@ -38,8 +40,10 @@ INK = "#20232b"
 MUTED = "#737782"
 
 
-class IllusivePrintApp(ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingMixin, EditingMixin):
+class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingMixin, EditingMixin):
     def __init__(self, root: tk.Tk) -> None:
+        from .tk_lifetime import collect_closed_roots,retain_root
+        collect_closed_roots();retain_root(root)
         self.root = root
         self.preferences = load_preferences()
         root._translate = self.display_text
@@ -111,6 +115,9 @@ class IllusivePrintApp(ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingM
             self.explorer_drop = ExplorerDrop(root, self.drop_paths)
             self.explorer_drop.register(self.preview_canvas)
             self.explorer_drop.register(self.library_canvas)
+        self.init_workspace()
+        from .tk_lifetime import widget_destroyed
+        root.bind_all('<Destroy>',widget_destroyed,add=True)
 
     def _style(self) -> None:
         style = ttk.Style(self.root)
@@ -162,6 +169,9 @@ class IllusivePrintApp(ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingM
         if self.selected < 0:
             self.selected_var.set(self.display_text("Выберите снимок слева или на листе"))
         localize_tree(self.root)
+        if hasattr(self,'projects'):
+            self.render_project_tabs()
+            self.update_output_queue()
         if self.layout:
             self.draw_preview(fast=True)
         try:
@@ -172,6 +182,7 @@ class IllusivePrintApp(ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingM
 
     def _on_destroy(self, event):
         if event.widget == self.root:
+            if hasattr(self,'projects'):self.shutdown_workspace()
             self._closing = True
             if getattr(self,'_import_job',None): self._import_job['cancel'].set()
             if getattr(self,'_import_poll_job',None): self.root.after_cancel(self._import_poll_job)
@@ -196,6 +207,8 @@ class IllusivePrintApp(ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingM
                     for item in value: release_variables(item)
             for value in tuple(vars(self).values()):
                 release_variables(value)
+            from .tk_lifetime import dispose_images
+            for value in tuple(vars(self).values()):dispose_images(value)
 
     def _legacy_variables(self) -> None:
         self.language_var = tk.StringVar(value="English" if self.preferences["language"] == "en" else "Русский")
@@ -1166,8 +1179,8 @@ class IllusivePrintApp(ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingM
                     button.grid_remove()
                 else:
                     button.grid()
-            for button in (self.save_button, self.print_button):
-                self._state(button, bool(self.photos) and not self._exporting and self._pending_pdf is None)
+            self._state(self.save_button,bool(self.photos) and not self._exporting and self._pending_pdf is None)
+            self._state(self.print_button,bool(self.photos))
             self.capacity_var.set(f"До {layout.count} {'карточек' if layout.card else 'фото'} на листе")
             if layout.mode == "booklet":
                 auto=[str(i+1) for i,p in enumerate(self.booklet_leaves) if p['auto']]
@@ -1480,7 +1493,10 @@ class IllusivePrintApp(ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingM
         return added, skipped
 
     def _add_thumbnail(self, index: int, image: ImageTk.PhotoImage) -> None:
+        if hasattr(self,'_thumb_cache'):
+            self.remember_thumbnail(self.photos[index],ImageTk.getimage(image))
         frame = tk.Frame(self.library_inner, bg="white", highlightbackground="#e4dfe5", highlightthickness=1, padx=5, pady=8)
+        frame._source_key=self.thumbnail_key(self.photos[index])
         frame.pack(fill="x", pady=(0, 6))
         display=tk.PhotoImage(master=self.root)
         self.root.tk.call(str(display),'copy',str(image),'-subsample',2,2)
@@ -1755,12 +1771,11 @@ class IllusivePrintApp(ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingM
 
     def save_pdf(self) -> None:
         if self._pending_pdf:
-            if self._pdf_recovery_window:
-                self._pdf_recovery_window.lift()
+            if self._active_pdf_task:self.open_pdf_recovery(self._active_pdf_task)
             return
         self.preview_driver_margins = None
         self.refresh()
-        if self.layout is None or not self.photos or self._exporting or getattr(self,'_cut_error',None) or getattr(self,'_mark_issues',()):
+        if self.layout is None or not self.photos or getattr(self,'_cut_error',None) or getattr(self,'_mark_issues',()):
             return
         from .vector_pdf import pdf_export_notices
         notices=pdf_export_notices(self.photos,self.correction)
@@ -1776,7 +1791,7 @@ class IllusivePrintApp(ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingM
             self._print_dialog.window.lift()
             return
         self.refresh()
-        if self.layout is None or not self.photos or self._exporting or getattr(self,'_cut_error',None) or getattr(self,'_mark_issues',()):
+        if self.layout is None or not self.photos or getattr(self,'_cut_error',None) or getattr(self,'_mark_issues',()):
             return
         from .print_dialog import PrintDialog
         try:
@@ -1784,112 +1799,9 @@ class IllusivePrintApp(ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingM
         except Exception as error:
             messagebox.showerror("Ошибка прямой печати", str(error), parent=self.root)
 
-    def _start_export(self, destination: Path) -> None:
-        if self.layout is None or self._exporting or getattr(self,'_cut_error',None) or getattr(self,'_mark_issues',()):
-            return
-        snapshot = [replace(photo) for photo in self.photos]
-        layout, correction = replace(self.layout, driver_margins=None), self.correction
-        ppi = int(self.output_ppi_var.get())
-        app_name = self.display_text(APP_NAME)
-        self._exporting = True
-        for button in (self.save_button, self.print_button):
-            self._state(button, False)
-        self.status_var.set("Создание PDF из исходных фотографий…")
-
-        def worker() -> None:
-            try:
-                count = export_pdf(destination, snapshot, layout, correction, ppi, app_name=app_name)
-                self._export_results.put((True, f"Сохранено листов: {count}. {destination}"))
-            except PDFReplaceError as error:
-                if self._closing:
-                    error.prepared.cleanup()
-                else:
-                    self._export_results.put((False, error))
-            except Exception as error:
-                self._export_results.put((False, str(error)))
-
-        threading.Thread(target=worker, daemon=True).start()
-        self.root.after(100, self._poll_export)
-
-    def _poll_export(self) -> None:
-        try:
-            ok, text = self._export_results.get_nowait()
-        except queue.Empty:
-            self.root.after(100, self._poll_export)
-            return
-        self._exporting = False
-        if isinstance(text, PDFReplaceError):
-            self._pending_pdf = text.prepared
-            self._show_pdf_recovery(text)
-            self.refresh()
-            return
-        if self._pending_pdf:
-            self._pending_pdf.cleanup()
-            self._pending_pdf = None
-        self.status_var.set(text if ok else "Не удалось сохранить PDF.")
-        self.refresh()
-        if not ok:
-            messagebox.showerror("Ошибка экспорта PDF", text, parent=self.root)
-
-    def _show_pdf_recovery(self, error):
-        window = self._pdf_recovery_window = tk.Toplevel(self.root)
-        window.title('Сохранение PDF')
-        set_icon(window)
-        window.transient(self.root)
-        box = ttk.Frame(window, padding=16)
-        box.pack(fill='both', expand=True)
-        ttk.Label(box, text=str(error), wraplength=460).pack(anchor='w', pady=(0, 12))
-        controls = ttk.Frame(box)
-        controls.pack(fill='x')
-        CapsuleButton(controls, text='Повторить', command=lambda: self._retry_pdf(error.destination)).pack(side='left', padx=3)
-        CapsuleButton(controls, text='Сохранить под другим именем', command=self._save_pdf_as).pack(side='left', padx=3)
-        CapsuleButton(controls, text='Отмена', command=self._cancel_pdf_recovery).pack(side='left', padx=3)
-        window.protocol('WM_DELETE_WINDOW', self._cancel_pdf_recovery)
-        localize_tree(window)
-        window.grab_set()
-
-    def _cancel_pdf_recovery(self):
-        if self._pdf_recovery_window:
-            self._pdf_recovery_window.destroy()
-            self._pdf_recovery_window = None
-        if self._pending_pdf:
-            self._pending_pdf.cleanup()
-            self._pending_pdf = None
-        self.refresh()
-
-    def _save_pdf_as(self):
-        name = filedialog.asksaveasfilename(parent=self._pdf_recovery_window, title='Сохранить PDF',
-                                          defaultextension='.pdf', filetypes=[('Документ PDF', '*.pdf')])
-        if name:
-            self._retry_pdf(Path(name))
-
-    def _retry_pdf(self, destination):
-        if self._exporting or self._pending_pdf is None:
-            return
-        if any(Path(destination).resolve() == photo.path.resolve() for photo in self.photos):
-            messagebox.showerror('Ошибка экспорта PDF', 'Нельзя перезаписать исходную фотографию.', parent=self._pdf_recovery_window)
-            return
-        if self._pdf_recovery_window:
-            self._pdf_recovery_window.destroy()
-            self._pdf_recovery_window = None
-        prepared = self._pending_pdf
-        self._exporting = True
-        def worker():
-            try:
-                prepared.commit(destination)
-                self._export_results.put((True, f'Сохранено листов: {prepared.pages}. {destination}'))
-            except PDFReplaceError as error:
-                if self._closing:
-                    error.prepared.cleanup()
-                else:
-                    self._export_results.put((False, error))
-            except Exception as error:
-                self._export_results.put((False, str(error)))
-        threading.Thread(target=worker, daemon=True).start()
-        self.root.after(100, self._poll_export)
-
-
 def create_root() -> tk.Tk:
+    from .tk_lifetime import collect_closed_roots,retain_root
+    collect_closed_roots()
     if sys.platform == "win32":
         import ctypes
         try:
@@ -1899,19 +1811,23 @@ def create_root() -> tk.Tk:
             pass
     from tkinterdnd2 import TkinterDnD
     root = TkinterDnD.Tk()
+    retain_root(root)
     from .diagnostics import install
     install(root)
     return root
 
 
 def main() -> None:
-    if len(sys.argv)>=3 and sys.argv[1] in ('--production-self-check','--polish-self-check'):
+    if len(sys.argv)>=3 and sys.argv[1] in ('--production-self-check','--polish-self-check','--workspace-self-check'):
         os.environ['OTTISK_PHOTO_PREFERENCES']=str(Path(sys.argv[2]).resolve()/'qa-preferences.json')
     root = create_root()
     if len(sys.argv)>=4 and sys.argv[1] in ('--duplex-self-check','--production-self-check','--polish-self-check'):
         root.tk.call('tk','scaling',float(sys.argv[3])/100*96/72)
     app = IllusivePrintApp(root)
-    if len(sys.argv)>=3 and sys.argv[1]=='--polish-self-check':
+    if len(sys.argv)>=3 and sys.argv[1]=='--workspace-self-check':
+        from .workspace_check import run
+        root.after(150,lambda:run(app,sys.argv[2]))
+    elif len(sys.argv)>=3 and sys.argv[1]=='--polish-self-check':
         from .polish_check import run
         root.after(150,lambda:run(app,sys.argv[2],sys.argv[3] if len(sys.argv)>=4 else '100','--keep-open' in sys.argv))
     elif len(sys.argv)>=3 and sys.argv[1]=='--production-self-check':

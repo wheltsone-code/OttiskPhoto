@@ -1,0 +1,29 @@
+Оттиск Фото {{VERSION}} / Ottisk Photo {{VERSION}} — Windows x64
+
+Полностью распакуйте архив и запустите OttiskPhoto.exe. Сохраните всю папку
+import-module рядом с EXE. Python, Illustrator, CorelDRAW и средства разработки
+устанавливать не требуется. Все документы обрабатываются локально.
+
+Новые возможности: независимые проекты во вкладках, общая очередь печати/PDF,
+фоновый вывод, восстановление рабочей сессии. Ctrl+N/O/W/P, Ctrl+Tab/Shift+Tab.
+После подтверждения печати можно редактировать другие заказы и закрыть исходный
+проект. Передача спулеру не означает подтверждение физического окончания печати.
+Автоматическая повторная отправка после сбоя или перезапуска не выполняется.
+
+Extract the whole archive and run OttiskPhoto.exe. Keep import-module beside it.
+Independent project tabs, asynchronous printing/PDF, output queue and session
+recovery are included. Submission to the spooler does not confirm physical print
+completion. Print jobs are never replayed automatically after an error/restart.
+
+See MULTIPROJECT_REPORT.md for measurements, checks and
+remaining hardware/clean-Windows limitations. No physical test jobs were sent.
+Word is not supported.
+
+Vector runtime is unchanged from 1.2.0: Inkscape 1.4.2 and Ghostscript 10.08.0.
+Preserve all included upstream licenses/notices. Corresponding main-program
+source archives: OttiskPhoto-1.2.0-Converter-Sources.zip from the same release
+source as the original module. Review third-party source/build requirements
+before further redistribution. VECTOR_STAGE_REPORT.txt is a historical report;
+its pending-publication statements describe the earlier vector development stage.
+SVG/AI/EPS/CDR import has converter/version/font limitations. Full AI/CDR coverage
+is not claimed. Verify imported fonts, effects, sizes and page counts.
