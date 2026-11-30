@@ -6,6 +6,8 @@ import-module рядом с EXE. Python, Illustrator, CorelDRAW и средст�
 
 Новые возможности: независимые проекты во вкладках, общая очередь печати/PDF,
 фоновый вывод, восстановление рабочей сессии. Ctrl+N/O/W/P, Ctrl+Tab/Shift+Tab.
+В версии 1.3.1 добавлен TIFF (.tif/.tiff), включая отдельные элементы страниц.
+16-битная серая шкала TIFF/PNG приводится к рабочим 8 битам без обрезания светов.
 После подтверждения печати можно редактировать другие заказы и закрыть исходный
 проект. Передача спулеру не означает подтверждение физического окончания печати.
 Автоматическая повторная отправка после сбоя или перезапуска не выполняется.
@@ -14,8 +16,10 @@ Extract the whole archive and run OttiskPhoto.exe. Keep import-module beside it.
 Independent project tabs, asynchronous printing/PDF, output queue and session
 recovery are included. Submission to the spooler does not confirm physical print
 completion. Print jobs are never replayed automatically after an error/restart.
+Version 1.3.1 adds TIFF, including multipage frames. Unsigned 16-bit grayscale
+TIFF/PNG is mapped to the 8-bit working pipeline without clipping highlights.
 
-See MULTIPROJECT_REPORT.md for measurements, checks and
+See TIFF_REPORT.md and MULTIPROJECT_REPORT.md for measurements, checks and
 remaining hardware/clean-Windows limitations. No physical test jobs were sent.
 Word is not supported.
 

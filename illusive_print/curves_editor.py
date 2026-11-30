@@ -63,7 +63,7 @@ class CurvesEditor:
         selected = 0 <= self.app.selected < len(self.app.photos)
         photo = self.app.photos[self.app.selected] if selected else None
         active = self.app.active_color()
-        key = (photo.path, photo.pdf_page, active.vibrance, active.gamma, active.temperature, active.tint) if photo else None
+        key = (photo.path, photo.source_page, active.vibrance, active.gamma, active.temperature, active.tint) if photo else None
         if key != self.photo_key:
             self.dragging, self.selected = False, None
             self.photo_key = key

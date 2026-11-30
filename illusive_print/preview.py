@@ -13,15 +13,18 @@ def load_preview_source(photo,long_edge=1024):
     if not isinstance(photo,Photo):photo=Photo(photo)
     # A small screen pyramid; dragging/selection never changes its key.
     bucket=max(1024,2**math.ceil(math.log2(max(1,long_edge))))
-    return _screen_source(*_source_key(photo.path),photo.pdf_page,bucket)
+    return _screen_source(*_source_key(photo.path),photo.pdf_page,bucket,photo.tiff_page)
 
 
 @image_memo(PREVIEW_IMAGES,'screen')
 @persistent_screen
-def _screen_source(path,modified,length,page,bucket):
+def _screen_source(path,modified,length,page,bucket,tiff_page=None):
     from pathlib import Path
-    photo=Photo(Path(path),pdf_page=page)
-    if page is not None:
+    photo=Photo(Path(path),pdf_page=page,tiff_page=tiff_page)
+    if photo.path.suffix.lower() in ('.tif','.tiff'):
+        from .tiff_sources import tiff_image
+        image=tiff_image(photo.path,tiff_page or 0,bucket)
+    elif page is not None:
         from .document_sources import pdf_size,pdf_render
         w,h=pdf_size(photo.path,page)
         image=pdf_render(photo.path,page,bucket/max(w,h)*25.4)
@@ -42,8 +45,8 @@ def _screen_source(path,modified,length,page,bucket):
 
 
 @image_memo(PREVIEW_IMAGES,'screen-color')
-def _screen_color(path,modified,length,page,bucket,turns,width,height,correction,flip_x=False,flip_y=False):
-    image=_screen_source(path,modified,length,page,bucket)
+def _screen_color(path,modified,length,page,bucket,turns,width,height,correction,flip_x=False,flip_y=False,tiff_page=None):
+    image=_screen_source(path,modified,length,page,bucket,tiff_page)
     if turns:
         image=image.transpose({1:Image.Transpose.ROTATE_270,2:Image.Transpose.ROTATE_180,3:Image.Transpose.ROTATE_90}[turns])
     # Corrections operate on screen-sized pixels, using the same sRGB algorithm.
@@ -69,7 +72,7 @@ def render_tile(photo,cell,size,correction,autorotate,source_key,clip=None):
     width=max(1,math.ceil(placed.width*px))
     height=max(1,math.ceil(placed.height*py))
     bucket=max(1024,2**math.ceil(math.log2(max(width,height))))
-    source=_screen_color(*source_key,photo.pdf_page,bucket,turns,width,height,correction,photo.flip_x,photo.flip_y)
+    source=_screen_color(*source_key,photo.pdf_page,bucket,turns,width,height,correction,photo.flip_x,photo.flip_y,photo.tiff_page)
     output=Image.new('RGB',size,'white')
     left,top=max(clip.x,placed.x),max(clip.y,placed.y)
     right,bottom=min(clip.x+clip.width,placed.x+placed.width),min(clip.y+clip.height,placed.y+placed.height)
@@ -130,7 +133,7 @@ class PreviewRenderer:
             if path not in source_keys:source_keys[path]=_source_key(path)
             chosen=effective_correction(photo,correction) if apply_correction else Correction()
             shape=(area.width,area.height,x1-x0,y1-y0)
-            token=('tile',source_keys[path],photo.pdf_page,shape,auto,photo.mode,photo.rotation,
+            token=('tile',source_keys[path],photo.source_page,shape,auto,photo.mode,photo.rotation,
                    photo.offset_x,photo.offset_y,photo.zoom,chosen,photo.flip_x,photo.flip_y)
             slots.append((token,photo,Rect(0,0,area.width,area.height),(x0,y0,x1,y1),auto,chosen,source_keys[path]))
         dimensions=(max(1,round(layout.paper_width*scale)),max(1,round(layout.paper_height*scale)))

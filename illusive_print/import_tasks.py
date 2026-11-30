@@ -7,6 +7,7 @@ from tkinter import ttk
 from PIL import Image, ImageOps, ImageTk
 from .core import Photo, SUPPORTED
 from .document_sources import pdf_pages
+from .tiff_sources import TIFF_EXTENSIONS, tiff_pages
 from .preview import load_preview_source
 from .vector_import import VECTOR_EXTENSIONS, prepare_document, ImportCancelled, cancelled
 from .i18n import localize_tree, messagebox
@@ -37,7 +38,7 @@ class ImportMixin:
         window.protocol('WM_DELETE_WINDOW',event.set)
         localize_tree(window)
         job = dict(cancel=event, events=events, window=window, label=label, bar=bar,
-                   project=project,added=0, skipped=skipped, errors=[], warnings=[], existing={(p.path.resolve(),p.pdf_page) for p in project.photos})
+                   project=project,added=0, skipped=skipped, errors=[], warnings=[], existing={(p.path.resolve(),p.source_page) for p in project.photos})
         self._import_job = job
         jobs.append(job);self._import_jobs=jobs
         self._interactive_background = True
@@ -71,7 +72,10 @@ class ImportMixin:
                             result = prepare_document(path,event)
                             if result.warnings: emit(('warnings',path.name,result.warnings))
                         pages = [None]
-                        if document:
+                        is_tiff = path.suffix.lower() in TIFF_EXTENSIONS
+                        if is_tiff:
+                            pages = range(tiff_pages(path))
+                        elif document:
                             count = pdf_pages(path)
                             if count==1 or policy=='Только первые страницы': pages=[0]
                             elif policy=='Все страницы': pages=list(range(count))
@@ -86,7 +90,7 @@ class ImportMixin:
                         for page in pages:
                             cancelled(event)
                             if (path,page) in existing: emit(('skip',)); continue
-                            photo=Photo(path,pdf_page=page)
+                            photo=Photo(path,**({'tiff_page':page} if is_tiff else {'pdf_page':page}))
                             image=load_preview_source(photo)
                             cancelled(event)
                             thumb=ImageOps.contain(image,(90,72),Image.Resampling.LANCZOS)
@@ -118,7 +122,7 @@ class ImportMixin:
         active=project is self.active_project
         if project not in self.projects:job['cancel'].set()
         if active:project.photos=self.photos
-        existing={(p.path,p.pdf_page) for p in project.photos}
+        existing={(p.path,p.source_page) for p in project.photos}
         changed=False
         try:
             # Bounded UI work per tick, even when all documents are cached.
@@ -127,15 +131,15 @@ class ImportMixin:
                 if job['cancel'].is_set(): continue
                 if kind=='photo':
                     photo,thumb=args
-                    if (photo.path,photo.pdf_page) in existing: job['skipped']+=1; continue
+                    if (photo.path,photo.source_page) in existing: job['skipped']+=1; continue
                     self.remember_thumbnail(photo,thumb)
                     project.photos.append(photo)
                     if active:
                         image=ImageTk.PhotoImage(thumb,master=self.root)
                         self.thumbnail_images.append(image)
                         self._add_thumbnail(len(self.photos)-1,image)
-                    job['existing'].add((photo.path,photo.pdf_page)); job['added']+=1; changed=True
-                    existing.add((photo.path,photo.pdf_page))
+                    job['existing'].add((photo.path,photo.source_page)); job['added']+=1; changed=True
+                    existing.add((photo.path,photo.source_page))
                 elif kind=='choose':
                     path,count,response=args
                     response.put(self.choose_pdf_import(path,count))

@@ -16,6 +16,12 @@ def srgb_bytes() -> bytes:
 
 def to_srgb(image: Image.Image) -> Image.Image:
     """Never claim a broken/unsupported embedded ICC has been converted."""
+    if image.mode.startswith('I;16'):
+        import numpy as np
+        metadata = image.info.copy()
+        values = np.asarray(image).astype(np.uint32)
+        image = Image.fromarray(((values+128)//257).astype(np.uint8))
+        image.info.update(metadata)
     embedded = image.info.get("icc_profile")
     alpha = image.convert("RGBA").getchannel("A") if "A" in image.getbands() or "transparency" in image.info else None
     if embedded:

@@ -1345,7 +1345,7 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
 
     def add_dialog(self) -> None:
         paths = filedialog.askopenfilenames(parent=self.root, title="Добавить фотографии",
-                                             filetypes=[("Фото и документы", "*.jpg *.jpeg *.png *.webp *.heic *.heif *.pdf *.psd *.svg *.ai *.eps *.cdr"),('Все файлы','*.*')])
+                                             filetypes=[("Фото и документы", "*.jpg *.jpeg *.png *.webp *.heic *.heif *.pdf *.psd *.svg *.ai *.eps *.cdr *.tif *.tiff"),('Все файлы','*.*')])
         if paths:
             self.start_import([Path(path) for path in paths])
 
@@ -1424,9 +1424,10 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
 
     def add_paths(self, paths: list[Path], report_errors=True, folder_batch=False) -> tuple[int, int]:
         from .document_sources import pdf_pages
+        from .tiff_sources import TIFF_EXTENSIONS, tiff_pages
         from .vector_import import VECTOR_EXTENSIONS, prepare_document
         from .diagnostics import record
-        existing = {(photo.path.resolve(),photo.pdf_page) for photo in self.photos}
+        existing = {(photo.path.resolve(),photo.source_page) for photo in self.photos}
         errors = []
         added = 0
         skipped = 0
@@ -1440,7 +1441,10 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
                 if path.suffix.lower() not in SUPPORTED:
                     raise ValueError('Неподдерживаемый формат файла')
                 pages = [None]
-                if path.suffix.lower() in VECTOR_EXTENSIONS|{'.pdf'}:
+                is_tiff = path.suffix.lower() in TIFF_EXTENSIONS
+                if is_tiff:
+                    pages = range(tiff_pages(path))
+                elif path.suffix.lower() in VECTOR_EXTENSIONS|{'.pdf'}:
                     if folder_batch and pdf_policy in (None,'Пропустить PDF'):
                         skipped += 1
                         continue
@@ -1462,7 +1466,7 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
                 if (path,page) in existing:
                     skipped += 1
                     continue
-                photo = Photo(path,pdf_page=page)
+                photo = Photo(path,**({'tiff_page':page} if is_tiff else {'pdf_page':page}))
                 try:
                     image = load_preview_source(photo)
                     thumbnail = ImageOps.contain(image,(90,72),Image.Resampling.LANCZOS)
@@ -1818,13 +1822,16 @@ def create_root() -> tk.Tk:
 
 
 def main() -> None:
-    if len(sys.argv)>=3 and sys.argv[1] in ('--production-self-check','--polish-self-check','--workspace-self-check'):
+    if len(sys.argv)>=3 and sys.argv[1] in ('--production-self-check','--polish-self-check','--workspace-self-check','--tiff-self-check'):
         os.environ['OTTISK_PHOTO_PREFERENCES']=str(Path(sys.argv[2]).resolve()/'qa-preferences.json')
     root = create_root()
     if len(sys.argv)>=4 and sys.argv[1] in ('--duplex-self-check','--production-self-check','--polish-self-check'):
         root.tk.call('tk','scaling',float(sys.argv[3])/100*96/72)
     app = IllusivePrintApp(root)
-    if len(sys.argv)>=3 and sys.argv[1]=='--workspace-self-check':
+    if len(sys.argv)>=4 and sys.argv[1]=='--tiff-self-check':
+        from .tiff_check import run
+        root.after(150,lambda:run(app,sys.argv[2],sys.argv[3]))
+    elif len(sys.argv)>=3 and sys.argv[1]=='--workspace-self-check':
         from .workspace_check import run
         root.after(150,lambda:run(app,sys.argv[2]))
     elif len(sys.argv)>=3 and sys.argv[1]=='--polish-self-check':

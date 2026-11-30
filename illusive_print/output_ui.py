@@ -205,6 +205,9 @@ class OutputUIMixin:
         except ValueError as error:
             messagebox.showerror('Ошибка экспорта PDF',str(error),parent=self._pdf_recovery_window);return
         if not accepted:return
+        # A fast retry may finish with exactly the previous blocked signature
+        # before the next UI poll. It still represents a new attempt.
+        task._shown=None
         task._recovery_shown=False
         if self._pdf_recovery_window:self._pdf_recovery_window.destroy();self._pdf_recovery_window=None
         self._sync_output_flags()

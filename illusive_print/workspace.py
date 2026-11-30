@@ -233,7 +233,7 @@ class WorkspaceMixin:
     def thumbnail_key(photo):
         try: stat = photo.path.stat(); identity = (stat.st_mtime_ns, stat.st_size)
         except OSError: identity = (0, 0)
-        return (str(photo.path), photo.pdf_page, *identity)
+        return (str(photo.path), photo.source_page, *identity)
 
     def _rebuild_project_library(self):
         keys=tuple(self.thumbnail_key(p) for p in self.photos)

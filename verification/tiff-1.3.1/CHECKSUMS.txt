@@ -1,0 +1,2 @@
+7fa3e3f48c28ac4daa948693bf73c7cc537ca2cdb26458de77d26f4e9b88ba36  OttiskPhoto.exe
+79c8463cfe13d2b67ffcd37f56fb5a27d4cd9893b68ea15b30f9550a48a88f33  OttiskPhoto-1.3.1-Windows-x64.zip

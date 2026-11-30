@@ -29,7 +29,7 @@ from .image_cache import FULL_IMAGES, PREVIEW_IMAGES, image_memo
 from .resources import RESOURCES, working_budget
 
 
-SUPPORTED = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".pdf", ".psd", ".svg", ".ai", ".eps", ".cdr"}
+SUPPORTED = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".pdf", ".psd", ".svg", ".ai", ".eps", ".cdr", ".tif", ".tiff"}
 PAPERS = {"10 × 15 см": (100.0, 150.0), "13 × 18 см": (130.0, 180.0),
           "15 × 21 см": (150.0, 210.0), "A4": (210.0, 297.0), "A3": (297.0, 420.0), "US Letter": (215.9, 279.4),
           "5 × 7″": (127.0, 177.8), "SRA3": (320.0,450.0), "A3+": (329.0,483.0)}
@@ -103,10 +103,15 @@ class Photo:
     uid: str = field(default_factory=lambda: uuid4().hex)
     flip_x: bool = False  # Axes of the oriented image, after auto/manual rotation.
     flip_y: bool = False
+    tiff_page: int | None = None
+
+    @property
+    def source_page(self):
+        return self.pdf_page if self.pdf_page is not None else self.tiff_page
 
     @property
     def name(self):
-        return self.path.name + (f' · стр. {self.pdf_page + 1}' if self.pdf_page is not None else '')
+        return self.path.name + (f' · стр. {self.source_page + 1}' if self.source_page is not None else '')
 
     def __post_init__(self) -> None:
         if type(self.copies) is not int or self.copies < 1:
@@ -715,7 +720,10 @@ def _source_key(path: Path) -> tuple[str, int, int]:
 
 
 @image_memo(FULL_IMAGES,'source')
-def _read_source(path: str, modified: int, length: int) -> Image.Image:
+def _read_source(path: str, modified: int, length: int, tiff_page=None) -> Image.Image:
+    if Path(path).suffix.lower() in ('.tif','.tiff'):
+        from .tiff_sources import tiff_image
+        return tiff_image(path,tiff_page or 0)
     if Path(path).suffix.lower() == '.psd':
         from .document_sources import psd_composite
         return psd_composite(path)
@@ -734,6 +742,8 @@ def load_source(path: Path) -> Image.Image:
     if photo.pdf_page is not None or photo.path.suffix.lower() == '.pdf':
         from .document_sources import pdf_render
         return pdf_render(photo.path, photo.pdf_page or 0)
+    if photo.tiff_page is not None:
+        return _read_source(*_source_key(photo.path),photo.tiff_page)
     return _read_source(*_source_key(photo.path))
 
 
@@ -763,6 +773,8 @@ def source_size(path: Path) -> SourceSize:
         return SourceSize(round(w*300/25.4),round(h*300/25.4),300,False,(w,h))
     if photo.path.suffix.lower() in ('.psd','.heic','.heif'):
         return _special_source_size(*_source_key(photo.path))
+    if photo.path.suffix.lower() in ('.tif','.tiff'):
+        return _source_size(*_source_key(photo.path),photo.tiff_page or 0)
     return _source_size(*_source_key(photo.path))
 
 
@@ -781,11 +793,13 @@ def _special_source_size(path,modified,length):
 
 
 @lru_cache(maxsize=128)
-def _source_size(path: str, modified: int, length: int) -> SourceSize:
-    with Image.open(path) as image:
+def _source_size(path: str, modified: int, length: int, tiff_page=None) -> SourceSize:
+    from .tiff_sources import tiff_frame
+    with (tiff_frame(path,tiff_page) if tiff_page is not None else Image.open(path)) as image:
         width, height = image.size
         exif = image.getexif()
-        if exif.get(274, 1) in (5, 6, 7, 8):
+        # TIFF's decoder already exposes oriented dimensions at open/seek.
+        if tiff_page is None and exif.get(274, 1) in (5, 6, 7, 8):
             width, height = height, width
         candidates = []
         dpi = image.info.get("dpi", ())
@@ -820,8 +834,8 @@ def correct_image(image: Image.Image, correction: Correction) -> Image.Image:
 
 
 @image_memo(FULL_IMAGES,'corrected')
-def _corrected_source(path: str, modified: int, length: int, correction: Correction, turns: int, flip_x=False, flip_y=False) -> Image.Image:
-    source = _read_source(path, modified, length)
+def _corrected_source(path: str, modified: int, length: int, correction: Correction, turns: int, flip_x=False, flip_y=False, tiff_page=None) -> Image.Image:
+    source = (_read_source(path,modified,length,tiff_page) if tiff_page is not None else _read_source(path,modified,length))
     with RESOURCES.working(source.width*source.height*16):
         result = correct_image(source, correction)
     if turns:
@@ -862,12 +876,12 @@ def photo_image(photo: Photo, correction: Correction, cell: Rect, autorotate: bo
         return reflected(source,photo.flip_x,photo.flip_y)
     info = source_size(photo)
     correction = effective_correction(photo, correction) if apply_correction else Correction()
-    return _corrected_source(*_source_key(photo.path), correction, rotation_turns((info.width_px,info.height_px), cell, photo, autorotate),photo.flip_x,photo.flip_y)
+    return _corrected_source(*_source_key(photo.path), correction, rotation_turns((info.width_px,info.height_px), cell, photo, autorotate),photo.flip_x,photo.flip_y,photo.tiff_page)
 
 
 @image_memo(PREVIEW_IMAGES,'legacy-preview-source')
-def _preview_source(path: str, modified: int, length: int, turns: int, width: int, height: int) -> Image.Image:
-    source = _read_source(path, modified, length)
+def _preview_source(path: str, modified: int, length: int, turns: int, width: int, height: int, tiff_page=None) -> Image.Image:
+    source = (_read_source(path,modified,length,tiff_page) if tiff_page is not None else _read_source(path,modified,length))
     # Resize before rotating: dragging a curve never recolours a full original.
     size = (height, width) if turns % 2 else (width, height)
     source = source.resize(size, Image.Resampling.LANCZOS) if size != source.size else source
@@ -877,8 +891,8 @@ def _preview_source(path: str, modified: int, length: int, turns: int, width: in
 
 @image_memo(PREVIEW_IMAGES,'legacy-preview-corrected')
 def _preview_corrected(path: str, modified: int, length: int, turns: int, width: int, height: int,
-                       correction: Correction) -> Image.Image:
-    return correct_image(_preview_source(path, modified, length, turns, width, height), correction)
+                       correction: Correction, tiff_page=None) -> Image.Image:
+    return correct_image(_preview_source(path, modified, length, turns, width, height,tiff_page), correction)
 
 
 def image_rect(image_size: tuple[int, int], cell: Rect, photo: Photo) -> Rect:
@@ -924,7 +938,7 @@ def render_page(
             width = max(1, min(oriented_size[0], math.ceil(placed.width * pixels_per_mm)))
             height = max(1, min(oriented_size[1], math.ceil(placed.height * pixels_per_mm)))
             chosen = effective_correction(photo, correction) if apply_correction else Correction()
-            source = reflected(_preview_corrected(*_source_key(photo.path), turns, width, height, chosen),photo.flip_x,photo.flip_y)
+            source = reflected(_preview_corrected(*_source_key(photo.path), turns, width, height, chosen,photo.tiff_page),photo.flip_x,photo.flip_y)
         else:
             source = photo_image(photo, correction, cell, autorotate, apply_correction)
         if not fast:

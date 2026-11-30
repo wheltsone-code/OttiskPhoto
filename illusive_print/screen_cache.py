@@ -11,10 +11,10 @@ def persistent_screen(function):
     @wraps(function)
     def render(*args):
         from .vector_import import source_digest
-        path,modified,length,page,bucket=args
+        path,modified,length,page,bucket,*raster_page=args
         cache=document_cache()
         digest=source_digest(path,modified,length)
-        key=cache.key(('screen-v1',pillow_version,digest,page,bucket,'sRGB-white'))
+        key=cache.key(('screen-v2',pillow_version,digest,page,bucket,tuple(raster_page),'sRGB-white-u16'))
         found=cache.get(key,'.png')
         if found:
             try:
