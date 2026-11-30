@@ -50,7 +50,7 @@ class PaperMatchingTests(unittest.TestCase):
             return 1
         with patch.object(backend.api,'OpenPrinter',return_value=1),patch.object(backend.api,'ClosePrinter'), \
              patch.object(backend.api,'GetPrinter',return_value={'pDevMode':source,'pPortName':'port'}), \
-             patch.object(backend.api,'DeviceCapabilities',side_effect=lambda name,port,cap:formats[cap]), \
+             patch.object(backend.api,'DeviceCapabilities',side_effect=lambda name,port,cap,settings=None:formats[cap]), \
              patch.object(backend.api,'DocumentProperties',side_effect=properties) as native:
             result = backend.configure('Other driver',Layout(paper_width=130,paper_height=180))
             self.assertEqual(result.PaperSize,888)
@@ -96,10 +96,11 @@ class PaperMatchingTests(unittest.TestCase):
                 backend.returned = selected
                 dialog.properties()
                 self.assertEqual(dialog.confirm_button.cget('state'),'normal')
-                self.assertIn('Края макета могут быть обрезаны',dialog.summary_var.get())
-                self.assertIn('130 × 180',dialog.summary_var.get())
+                self.assertNotIn('Края макета могут быть обрезаны',dialog.summary_var.get())
                 self.assertIn('127 × 177.8',dialog.summary_var.get())
                 self.assertIn('Vendor 5x7',dialog.summary_var.get())
+                adopted_layout=app.layout
+                self.assertEqual(adopted_layout.page_size,(127,177.8))
                 with patch('illusive_print.print_dialog.messagebox.askyesno') as prompt:
                     dialog.confirm()
                     dialog.confirm()
@@ -113,8 +114,8 @@ class PaperMatchingTests(unittest.TestCase):
                 self.assertEqual(len(backend.calls),1)
                 self.assertEqual(backend.calls[0][1],selected)
                 self.assertIsNot(backend.calls[0][1],selected)
-                self.assertEqual(backend.calls[0][3],original_layout)
-                self.assertEqual(app.layout,original_layout)
+                self.assertEqual(backend.calls[0][3],adopted_layout)
+                self.assertEqual(app.layout,adopted_layout)
                 self.assertEqual(app.photos[0],original_photo)
             finally:
                 dialog.close()

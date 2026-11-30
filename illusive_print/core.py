@@ -244,14 +244,15 @@ class Layout:
             from .production_geometry import output_segments
             return output_segments(self,page,limit)
         result = list(self.cut_segments(limit))
-        w,h,m = self.paper_width,self.paper_height,self.margin
-        if self.center_line == "vertical": result.append((w/2,m,w/2,h-m))
-        if self.center_line == "horizontal": result.append((m,h/2,w-m,h/2))
+        w,h = self.paper_width,self.paper_height
+        e=self.effective_margins
+        if self.center_line == "vertical": result.append((w/2,e.top,w/2,h-e.bottom))
+        if self.center_line == "horizontal": result.append((e.left,h/2,w-e.right,h/2))
         active = self.fold_side == "both" or self.fold_side == ("back" if page%2 else "front")
         if self.duplex and active:
-            if self.fold_marks == "line": result.append((w/2,m,w/2,h-m))
+            if self.fold_marks == "line": result.append((w/2,e.top,w/2,h-e.bottom))
             if self.fold_marks == "ticks":
-                result.extend(((w/2,m,w/2,min(h/2,m+4)),(w/2,max(h/2,h-m-4),w/2,h-m)))
+                result.extend(((w/2,e.top,w/2,min(h/2,e.top+4)),(w/2,max(h/2,h-e.bottom-4),w/2,h-e.bottom)))
         return merge_segments(result)
 
 
@@ -275,9 +276,17 @@ class Layout:
     @property
     def effective_margins(self) -> EdgeInsets:
         minimum = self.margin if self.margin is not None else 0.0
-        # Layout is independent of the driver. Exact output uses explicit user
-        # margins, never printable-area fitting or inferred driver margins.
-        return EdgeInsets(minimum, minimum, minimum, minimum)
+        e=self.driver_margins or EdgeInsets(minimum, minimum, minimum, minimum)
+        if self.driver_margins and self.duplex:
+            if self.mode=='booklet' and self.booklet_page_size and self.flip_edge=='auto':
+                # Both candidate spread rotations must use the same safe area.
+                return EdgeInsets(max(e.left,e.right),max(e.top,e.bottom),max(e.left,e.right),max(e.top,e.bottom))
+            # A registered back must fit both the printable rectangle and its
+            # reflected counterpart. Never move or rescale only the back.
+            mirror_x=(self.paper_width>self.paper_height)==(self.binding_edge=='short')
+            if mirror_x:e=EdgeInsets(max(e.left,e.right),e.top,max(e.left,e.right),e.bottom)
+            else:e=EdgeInsets(e.left,max(e.top,e.bottom),e.right,max(e.top,e.bottom))
+        return e
 
     def exact_grids(self) -> tuple[tuple[int, int, float, float], ...]:
         """The two existing uniform orientations; sizes remain millimetres."""
@@ -333,11 +342,14 @@ class Layout:
             raise ValueError("Поля и промежуток должны быть неотрицательными.")
         if self.driver_margins and any(not math.isfinite(v) or v < 0 for v in self.driver_margins.values()):
             raise ValueError("Некорректные непечатаемые поля принтера.")
+        e=self.effective_margins
+        if e.left+e.right>=self.paper_width or e.top+e.bottom>=self.paper_height:
+            raise ValueError('Поля занимают всю область листа.')
         if self.mode not in ("cells", "exact", "postcard", "booklet",'repeat'):
             raise ValueError("Неизвестная раскладка.")
         if self.center_line not in ("none", "vertical", "horizontal") or self.fold_marks not in ("none", "ticks", "line") or self.fold_side not in ("front", "back", "both"):
             raise ValueError("Неизвестные метки листа.")
-        if self.mode in ('postcard','booklet') and self.booklet_page_size is None and (self.paper_width <= self.paper_height or 2*self.margin >= min(self.paper_width/2,self.paper_height)):
+        if self.mode in ('postcard','booklet') and self.booklet_page_size is None and (self.paper_width <= self.paper_height or e.left+e.right>=self.paper_width/2):
             raise ValueError("Для сгиба нужен альбомный лист и допустимые поля.")
         if self.card:
             self.card.validate()
@@ -349,7 +361,7 @@ class Layout:
             insets=((self.mark_inset,'чистовой рез'),(self.line_inset,'вспомогательный контур')) if self.trim_mode=='both' else ((self.trim_inset,'рез'),)
             width,height=(2*self.booklet_page_size[0],self.booklet_page_size[1]) if self.mode=='booklet' and self.booklet_page_size else (self.print_width,self.print_height)
             if self.mode in ('booklet','postcard') and not self.booklet_page_size:
-                width,height=self.paper_width/2-2*self.margin,self.paper_height-2*self.margin
+                width,height=self.paper_width/2-e.left-e.right,self.paper_height-e.top-e.bottom
             for inset,kind in insets:
                 if not math.isfinite(inset) or inset<0:
                     raise CutGeometryError(f'Отступ ({kind}) должен быть конечным неотрицательным числом.')
@@ -396,8 +408,10 @@ class Layout:
             from .production_geometry import side_cells
             return side_cells(self,0,limit)
         if self.mode in ('postcard','booklet'):
-            w,h,m=self.paper_width,self.paper_height,self.margin
-            return (Rect(m,m,w/2-2*m,h-2*m), Rect(w/2+m,m,w/2-2*m,h-2*m))
+            w,h=self.paper_width,self.paper_height
+            e=self.effective_margins
+            return (Rect(e.left,e.top,w/2-e.left-e.right,h-e.top-e.bottom),
+                    Rect(w/2+e.left,e.top,w/2-e.left-e.right,h-e.top-e.bottom))
         edges = self.effective_margins
         usable_w = self.paper_width - edges.left - edges.right
         usable_h = self.paper_height - edges.top - edges.bottom

@@ -6,6 +6,7 @@ The only spool-creating call is StartDoc in submit(), after preparation finishes
 from dataclasses import dataclass
 import ctypes
 import math
+import re
 from ctypes import wintypes
 from .diagnostics import record, devmode
 
@@ -42,11 +43,53 @@ class PaperFormat:
         return (long, short) if target[0] > target[1] else (short, long)
 
 
-def select_paper(formats, target):
+def same_paper(actual, target, tolerance=.15):
+    return all(math.isfinite(a) and math.isfinite(t) and a > 0 and t > 0
+               and abs(a-t) <= tolerance for a,t in zip(actual,target))
+
+
+def photo_intent(paper_id):
+    return paper_id in ('10 × 15 см', '13 × 18 см', '15 × 21 см', '5 × 7″')
+
+
+PHOTO_ALIASES={'10 × 15 см':((100,150),(101.6,152.4)),
+               '13 × 18 см':((130,180),(127,177.8)),
+               '15 × 21 см':((150,210),), '5 × 7″':((127,177.8),)}
+
+
+def compatible_paper(layout,paper):
+    """Nominal photo stocks are compatible; custom dimensions remain physical."""
+    if photo_intent(layout.paper_id) and postcard_format(paper):return False
+    if same_paper((paper.width,paper.height),layout.page_size):return True
+    if not photo_intent(layout.paper_id):return False
+    if (paper.width>paper.height)!=(layout.paper_width>layout.paper_height):return False
+    return any(same_paper(sorted((paper.width,paper.height)),size)
+               for size in PHOTO_ALIASES[layout.paper_id])
+
+
+def postcard_format(paper):
+    name=paper.name.casefold()
+    return paper.identifier in (43,44,69,70,71,72) or any(
+        token in name for token in ('hagaki','postcard','postal','почтов','открытк','はがき','葉書','envelope','конверт'))
+
+
+def select_paper(formats, target, paper_id=None):
     candidates = [p for p in formats if close_paper(p.oriented(target), target)]
+    if photo_intent(paper_id):
+        candidates=[p for p in candidates if not postcard_format(p)]
+        aliases=PHOTO_ALIASES[paper_id]
+        candidates=[p for p in candidates if any(same_paper(sorted((p.width,p.height)),a) for a in aliases)]
+    elif paper_id is not None:
+        # A custom physical size is not a nominal alias for a nearby stock.
+        candidates=[p for p in candidates if same_paper(p.oriented(target),target)]
     def rank(p):
         differences = [abs(a - t) for a, t in zip(p.oriented(target), target)]
-        return (max(differences) > .1, max(d / t for d, t in zip(differences, target)), sum(differences))
+        normalized=re.sub(r'[\s\"\u2033\u201c\u201d\u0027]','',p.name.casefold()).replace('×','x').replace('х','x')
+        names={'10 × 15 см':('10x15','4x6'),'13 × 18 см':('13x18','5x7'),
+               '15 × 21 см':('15x21',),'5 × 7″':('5x7',)}.get(paper_id,())
+        named=any(re.search(r'(?<!\d)'+re.escape(alias)+r'(?!\d)',normalized) for alias in names)
+        return (max(differences) > .1,not named if names else False,
+                max(d / t for d, t in zip(differences, target)), sum(differences))
     return min(candidates, key=rank, default=None)
 
 
@@ -59,12 +102,23 @@ class DriverPaper:
     name: str = ''
     margins: object = None
     duplex_supported: bool | None = None
+    identifier: int | None = None
+    duplex_mode: int | None = None
+    dpi: tuple[float,float] = (600,600)
 
     def mismatch(self, layout) -> str:
         orientation = lambda w, h: "альбомная" if w > h else "книжная"
         if layout.duplex and self.duplex_supported is False:
             return 'Драйвер не заявляет автоматическую двустороннюю печать. Проверьте ручной переворот в свойствах драйвера; для явной отправки используйте «Печатать с настройками драйвера».'
-        if (not close_paper((self.width, self.height), layout.page_size)
+        if self.duplex_mode is not None:
+            expected=(3 if layout.binding_edge=='short' else 2) if layout.duplex else 1
+            if self.duplex_mode!=expected:
+                return 'Режим или край двусторонней печати не совпадает с макетом.'
+        if photo_intent(layout.paper_id) and postcard_format(self):
+            return 'Драйвер выбрал почтовую карточку вместо фотобумаги.'
+        # Legacy anonymous layouts retain the explicit nearby-paper contract.
+        matches=compatible_paper(layout,self) or (layout.paper_id is None and not layout.driver_margins and close_paper((self.width,self.height),layout.page_size))
+        if (not matches
                 or self.scale != 100 or self.copies != 1):
             return (f"Макет: {layout.paper_width:g} × {layout.paper_height:g} мм, "
                     f"{orientation(layout.paper_width, layout.paper_height)}.\n"
@@ -85,7 +139,8 @@ def clone_devmode(source):
         value = getattr(source, field)
         if isinstance(value, (int, str, bytes)):
             setattr(result, field, value)
-    result.DriverData = source.DriverData
+    if source.DriverExtra:
+        result.DriverData = source.DriverData or bytes(source.DriverExtra)
     result.Fields = source.Fields
     return result
 
@@ -100,7 +155,7 @@ def save_devmode(source):
         value=getattr(source,name)
         if isinstance(value,(int,str)):values[name]=value
     return dict(values=values,extra=source.DriverExtra,size=source.Size,
-                private=base64.b64encode(source.DriverData).decode('ascii'))
+                private=base64.b64encode(source.DriverData or b'').decode('ascii'))
 
 
 def restore_devmode(data, current):
@@ -115,7 +170,9 @@ def restore_devmode(data, current):
     result=clone_devmode(current)
     for name,value in values.items():
         if name!='Fields' and hasattr(result,name):setattr(result,name,value)
-    result.DriverData=base64.b64decode(data['private'],validate=True)
+    private=base64.b64decode(data['private'],validate=True)
+    if len(private)!=result.DriverExtra:raise ValueError('Driver data size changed')
+    if result.DriverExtra:result.DriverData=private
     result.Fields=values['Fields']
     return result
 
@@ -141,19 +198,23 @@ class WindowsPrinter:
         finally:
             self.api.ClosePrinter(handle)
 
-    def configure(self, name, layout):
+    def configure(self, name, layout, saved=None):
         handle = self._open(name)
         try:
             info = self.api.GetPrinter(handle, 2)
             dm = clone_devmode(info["pDevMode"]) if info["pDevMode"] is not None else None
             if dm is None:
                 raise ValueError("Драйвер не вернул параметры DEVMODE.")
+            if saved:
+                try:dm=restore_devmode(saved,dm)
+                except (ValueError,TypeError,KeyError,AttributeError):
+                    record('printer.saved_settings.invalid',printer=name)
             try:
-                formats = self.paper_formats(name, info['pPortName'])
+                formats = self.paper_formats(name, info['pPortName'],dm)
             except Exception as error:
                 record('printer.paper_list.error', printer=name, error=repr(error))
                 formats = []
-            match = select_paper(formats, layout.page_size)
+            match = select_paper(formats, layout.page_size, layout.paper_id)
             if match is None:
                 width,height=sorted(layout.page_size)
                 dm.PaperSize=256  # DMPAPER_USER; read back the driver's accepted form.
@@ -169,6 +230,9 @@ class WindowsPrinter:
             if layout.duplex:
                 dm.Duplex=3 if layout.binding_edge=='short' else 2
                 dm.Fields|=4096
+            else:
+                dm.Duplex=1
+                dm.Fields|=4096
             returned = clone_devmode(dm)
             result = self.api.DocumentProperties(0, handle, name, returned, dm, 2 | 8)
             if result != 1:
@@ -178,17 +242,21 @@ class WindowsPrinter:
         finally:
             self.api.ClosePrinter(handle)
 
-    def paper_formats(self, name, port=None):
+    def paper_formats(self, name, port=None, settings=None):
         if port is None:
             handle = self._open(name)
             try:
                 port = self.api.GetPrinter(handle, 2)['pPortName']
             finally:
                 self.api.ClosePrinter(handle)
-        ids = self.api.DeviceCapabilities(name, port, 2) or ()
-        sizes = self.api.DeviceCapabilities(name, port, 3) or ()
+        def capability(code):
+            return self.api.DeviceCapabilities(name,port,code,settings) if settings is not None else self.api.DeviceCapabilities(name,port,code)
+        ids = capability(2) or ()
+        sizes = capability(3) or ()
+        if len(ids)!=len(sizes):
+            raise ValueError('Несогласованный список бумаги драйвера.')
         try:
-            names = self.api.DeviceCapabilities(name, port, 16) or ()
+            names = capability(16) or ()
         except Exception:
             names = ()
         return [PaperFormat(identifier, str(names[index]).strip('\x00 ') if index < len(names) else '',
@@ -197,7 +265,7 @@ class WindowsPrinter:
 
     def paper_name(self, name, settings):
         try:
-            return next(p.name for p in self.paper_formats(name) if p.identifier == settings.PaperSize)
+            return next(p.name for p in self.paper_formats(name,settings=settings) if p.identifier == settings.PaperSize)
         except Exception:
             return getattr(settings, 'FormName', '')
 
@@ -237,22 +305,13 @@ class WindowsPrinter:
     def inspect(self, name, settings):
         dc = self._dc(name, settings)
         try:
-            paper = DriverPaper(dc.GetDeviceCaps(110) * 25.4 / dc.GetDeviceCaps(88),
-                               dc.GetDeviceCaps(111) * 25.4 / dc.GetDeviceCaps(90),
-                               settings.Scale if settings.Fields & 16 else 100,
-                               settings.Copies if settings.Fields & 256 else 1,
-                               self.paper_name(name, settings))
-            from .core import EdgeInsets
-            dx,dy=dc.GetDeviceCaps(88)/25.4,dc.GetDeviceCaps(90)/25.4
+            paper = self.inspect_dc(dc,settings,self.paper_name(name, settings))
             from dataclasses import replace
-            paper=replace(paper,margins=EdgeInsets(dc.GetDeviceCaps(112)/dx,dc.GetDeviceCaps(113)/dy,
-                max(0,(dc.GetDeviceCaps(110)-dc.GetDeviceCaps(112)-dc.GetDeviceCaps(8))/dx),
-                max(0,(dc.GetDeviceCaps(111)-dc.GetDeviceCaps(113)-dc.GetDeviceCaps(10))/dy)))
             try:
                 handle=self._open(name)
                 try:port=self.api.GetPrinter(handle,2)['pPortName']
                 finally:self.api.ClosePrinter(handle)
-                capability=self.api.DeviceCapabilities(name,port,7)
+                capability=self.api.DeviceCapabilities(name,port,7,settings)
                 if capability in (0,1):paper=replace(paper,duplex_supported=bool(capability))
             except Exception:pass
             record('printer.inspect', printer=name, settings=devmode(settings), physical=vars(paper),
@@ -262,6 +321,21 @@ class WindowsPrinter:
             return paper
         finally:
             dc.DeleteDC()
+
+    @staticmethod
+    def inspect_dc(dc,settings,name=''):
+        from .core import EdgeInsets
+        x,y=dc.GetDeviceCaps(88),dc.GetDeviceCaps(90)
+        w,h=dc.GetDeviceCaps(110),dc.GetDeviceCaps(111)
+        ox,oy=dc.GetDeviceCaps(112),dc.GetDeviceCaps(113)
+        rw,rh=dc.GetDeviceCaps(8),dc.GetDeviceCaps(10)
+        if min(x,y,w,h,rw,rh)<=0 or min(ox,oy)<0 or ox+rw>w+2 or oy+rh>h+2:
+            raise ValueError('Некорректная область печати драйвера.')
+        return DriverPaper(w*25.4/x,h*25.4/y,
+            settings.Scale if settings.Fields&16 else 100,
+            settings.Copies if settings.Fields&256 else 1,name,
+            EdgeInsets(ox*25.4/x,oy*25.4/y,max(0,w-ox-rw)*25.4/x,max(0,h-oy-rh)*25.4/y),
+            identifier=settings.PaperSize,duplex_mode=settings.Duplex if settings.Fields&4096 else None,dpi=(x,y))
 
     def profile_mode(self, settings):
         return f"media={settings.MediaType};quality={settings.PrintQuality};y={settings.YResolution};color={settings.Color}"
@@ -284,13 +358,18 @@ class WindowsPrinter:
             # default mode only system matching is disabled, leaving the driver.
             if not gdi.SetICMMode(dc.GetHandleOutput(), 4 if app_managed else 1):
                 raise OSError("Windows не разрешила задать режим управления цветом. Задание не создано.")
-            paper = DriverPaper(dc.GetDeviceCaps(110) * 25.4 / dc.GetDeviceCaps(88),
-                                dc.GetDeviceCaps(111) * 25.4 / dc.GetDeviceCaps(90),
-                                dm.Scale if dm.Fields & 16 else 100, dm.Copies if dm.Fields & 256 else 1)
+            try:paper = self.inspect_dc(dc,dm)
+            except ValueError:
+                if not allow_driver_settings or layout.driver_margins:raise
+                x,y=dc.GetDeviceCaps(88),dc.GetDeviceCaps(90)
+                if min(x,y)<=0:raise
+                paper=DriverPaper(dc.GetDeviceCaps(110)*25.4/x,dc.GetDeviceCaps(111)*25.4/y)
             record('printer.submit.context', printer=name, settings=devmode(dm), physical=vars(paper),
                    layout=layout.page_size, manual=allow_driver_settings)
             if paper.mismatch(layout) and not allow_driver_settings:
                 raise ValueError(paper.mismatch(layout))
+            if layout.driver_margins and any(abs(a-b)>.15 for a,b in zip(layout.driver_margins.values(),paper.margins.values())):
+                raise ValueError('Поля принтера изменились. Обновите макет.')
             dc.SetMapMode(1)  # MM_TEXT: physical printer pixels, never fit-to-page
             offset_x, offset_y = dc.GetDeviceCaps(112), dc.GetDeviceCaps(113)
             width = round(layout.paper_width * dc.GetDeviceCaps(88) / 25.4)

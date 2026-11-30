@@ -1,0 +1,32 @@
+{
+  "version": "1.3.3",
+  "frozen": true,
+  "checks": {
+    "canon_10x15_is_photo_id172_not_hagaki": true,
+    "nominal_photo_has_single_enabled_print_button_without_prompts": true,
+    "automatic_sheet_resolution_exact_dimensions_and_snapshot": true,
+    "margin_dialog_only_paper_and_rounded_margins": true,
+    "frozen_background_pdf_with_driver_margins": true,
+    "orientation_requeries_asymmetric_driver_margins": true,
+    "ru_en_mm_in_controls": true,
+    "independent_project_policy_and_manual_margin_restoration": true,
+    "new_project_starts_without_printer_policy": true
+  },
+  "drivers": [
+    {
+      "name": "Canon G3010 series",
+      "id": 172,
+      "size": [
+        101.6,
+        152.4
+      ],
+      "margins": [
+        3.3866666666666667,
+        2.9633333333333334,
+        3.4290000000000003,
+        5.0376666666666665
+      ]
+    }
+  ],
+  "physical_printing": "not invoked; no confirmation/submission was performed"
+}

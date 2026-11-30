@@ -8,6 +8,27 @@ from tkinter import ttk, filedialog as native_files, messagebox as native_messag
 
 
 EN = {
+    'Поля:':'Margins:',
+    'Принтер занят. Повторите запрос.':'Printer is busy. Retry the query.',
+    'Режим или край двусторонней печати не совпадает с макетом.':'Duplex mode or binding does not match the layout.',
+    'Драйвер выбрал почтовую карточку вместо фотобумаги.':'The driver selected a postcard instead of photo paper.',
+    'Несогласованный список бумаги драйвера.':'Inconsistent driver paper list.',
+    'Некорректная область печати драйвера.':'Invalid driver printable area.',
+    'Поля принтера изменились. Обновите макет.':'Printer margins changed. Refresh the layout.',
+    'Поля занимают всю область листа.':'Margins occupy the entire sheet.',
+    'Подробности':'Details', 'Готово':'Done',
+    'Обновление полей…':'Updating margins…',
+    'Получение параметров принтера…':'Reading printer settings…',
+    'Не удалось получить поля. Нажмите «Настроить поля…» для повтора.':'Could not read margins. Open Margin setup to retry.',
+    'Принтер не найден. Выберите принтер в настройках полей.':'No printer found. Select a printer in Margin setup.',
+    'Выберите в драйвере формат бумаги макета.':'Select the layout paper size in printer properties.',
+    'Драйвер не сообщил поля принтера.':'The driver did not report printer margins.',
+    'Не удалось подготовить макет для выбранного принтера.':'Could not prepare the layout for the selected printer.',
+    'Часть изображения или меток находится за границей печати.':'Part of an image or marks is outside the printable area.',
+    'Изменить размер листа и перестроить макет? Размер изделий в точном режиме сохранится.':'Change the sheet size and rebuild the layout? Exact product dimensions will be preserved.',
+    'Поля принтера':'Printer margins', 'Настроить поля…':'Margin setup…',
+    'Применить бумагу и поля':'Apply paper and margins',
+    'Поля: слева / сверху / справа / снизу':'Margins: left / top / right / bottom',
     'Проект':'Project', '(копия)':'(copy)', 'Новый проект':'New project',
     'Переименовать проект':'Rename project', 'Название проекта':'Project name',
     'Дублировать проект':'Duplicate project', 'Закрыть проект':'Close project',
@@ -301,8 +322,10 @@ def translate(text, language="ru", units="mm"):
                       lambda m: f"{m[1]} {float(m[2].replace(',', '.'))/25.4:.6g} {m[3]} {float(m[4].replace(',', '.'))/25.4:.6g} in", text)
         def inches(match):
             values = re.findall(r"\d+(?:[.,]\d+)?", match[1])
+            if '/' in match[1]:
+                return ' / '.join(f"{float(v.replace(',', '.'))/25.4:.3f}".rstrip('0').rstrip('.') or '0' for v in values)+' in'
             return " × ".join(f"{float(v.replace(',', '.')) / 25.4:.6g}" for v in values) + " in"
-        text = re.sub(r"(\d+(?:[.,]\d+)?(?:\s*×\s*\d+(?:[.,]\d+)?)?)\s*(?:мм|mm)\b", inches, text)
+        text = re.sub(r"(\d+(?:[.,]\d+)?(?:\s*[×/]\s*\d+(?:[.,]\d+)?)*)\s*(?:мм|mm)\b", inches, text)
         text = text.replace("мм", "in").replace(", mm", ", in")
         if text == "mm":
             text = "in"

@@ -841,6 +841,8 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
     def _paper_changed(self, *_args: object) -> None:
         # Driver margins are meaningful only for the paper/orientation queried.
         self.preview_driver_margins = None
+        if hasattr(self,'printer_binding'):self.printer_binding=None
+        if hasattr(self,'_margin_query_key'):self._margin_query_key=None
 
     def save_cell_count(self, *_):
         if not self._switching_mode and self.mode_var.get()=='Разделить лист':
@@ -1822,13 +1824,16 @@ def create_root() -> tk.Tk:
 
 
 def main() -> None:
-    if len(sys.argv)>=3 and sys.argv[1] in ('--production-self-check','--polish-self-check','--workspace-self-check','--tiff-self-check'):
+    if len(sys.argv)>=3 and sys.argv[1] in ('--production-self-check','--polish-self-check','--workspace-self-check','--tiff-self-check','--printer-self-check'):
         os.environ['OTTISK_PHOTO_PREFERENCES']=str(Path(sys.argv[2]).resolve()/'qa-preferences.json')
     root = create_root()
     if len(sys.argv)>=4 and sys.argv[1] in ('--duplex-self-check','--production-self-check','--polish-self-check'):
         root.tk.call('tk','scaling',float(sys.argv[3])/100*96/72)
     app = IllusivePrintApp(root)
-    if len(sys.argv)>=4 and sys.argv[1]=='--tiff-self-check':
+    if len(sys.argv)>=3 and sys.argv[1]=='--printer-self-check':
+        from .printer_check import run
+        root.after(150,lambda:run(app,sys.argv[2]))
+    elif len(sys.argv)>=4 and sys.argv[1]=='--tiff-self-check':
         from .tiff_check import run
         root.after(150,lambda:run(app,sys.argv[2],sys.argv[3]))
     elif len(sys.argv)>=3 and sys.argv[1]=='--workspace-self-check':

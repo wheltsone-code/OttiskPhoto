@@ -101,7 +101,8 @@ class BetaCoreTests(unittest.TestCase):
         self.assertEqual(snapshot.prints(True), 1)
         rotated = replace(layout, print_width=120, print_height=90)
         self.assertEqual(sorted((rotated.cells()[0].width, rotated.cells()[0].height)), [90, 120])
-        self.assertEqual(replace(layout, driver_margins=EdgeInsets(30, 30, 30, 30)).cells(), layout.cells())
+        with self.assertRaises(ValueError):
+            replace(layout, driver_margins=EdgeInsets(30, 30, 30, 30)).cells()
 
     def test_embedded_icc_import_broken_profile_and_output_validation(self):
         valid = self.folder / "valid.png"
@@ -335,7 +336,7 @@ class WindowsAdapterTests(unittest.TestCase):
         dm.Scale, dm.Copies, dm.Fields = 100, 1, 16 | 256
         backend = WindowsPrinter()
         dc = Mock()
-        caps = {110: 2362, 111: 3543, 88: 600, 90: 600, 112: 48, 113: 60}
+        caps = {110: 2362, 111: 3543, 88: 600, 90: 600, 112: 48, 113: 60, 8:2260, 10:3400}
         dc.GetDeviceCaps.side_effect = caps.__getitem__
         dc.GetHandleOutput.return_value = 123
         dc.StartDoc.return_value = 42

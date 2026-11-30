@@ -13,6 +13,12 @@ from .paper_presets import PaperStore
 class ProductionMixin:
     def _variables(self):
         self._legacy_variables()
+        self.printer_margins_var=tk.BooleanVar(value=False)
+        self.printer_hint_var=tk.StringVar()
+        self.printer_binding=None
+        self._margin_query=None
+        self._margin_query_key=None
+        self._margin_messages={}
         self.paper_store=PaperStore()
         self.repeat_front_var=tk.StringVar();self.repeat_back_var=tk.StringVar(value='Пустой оборот')
         self.repeat_duplex_var=tk.BooleanVar(value=False)
@@ -42,6 +48,9 @@ class ProductionMixin:
             for values in settings.values():values['bleed_lock']=True
 
     def reset_production_settings(self):
+        self.printer_margins_var.set(False)
+        self.printer_binding=None
+        self._margin_query_key=None
         self._repeat_updating=True
         try:
             for var,value in ((self.repeat_duplex_var,False),(self.repeat_fill_var,'Заполнить один лист'),(self.repeat_quantity_var,'100'),(self.repeat_w_var,'100'),(self.repeat_h_var,'150'),(self.repeat_lock_var,True),(self.repeat_edge_var,'Длинный край'),(self.repeat_back_var,'Пустой оборот'),(self.booklet_method_var,'По размеру листа'),(self.booklet_format_var,'A5 · 148 × 210 мм'),(self.booklet_w_var,'148'),(self.booklet_h_var,'210'),(self.booklet_copies_var,'1')):var.set(value)
@@ -50,6 +59,14 @@ class ProductionMixin:
 
     def _build_settings(self,parent):
         self._legacy_build_settings(parent)
+        self.printer_margins_check=CheckMark(self.spacing,text='Поля принтера',variable=self.printer_margins_var,
+                                            command=self.toggle_printer_margins)
+        self.printer_margins_check.configure(height=24)
+        self.printer_margins_check.grid(row=1,column=0,columnspan=2,sticky='ew')
+        CapsuleButton(self.spacing,text='Настроить поля…',height=24,command=self.open_printer_settings).grid(
+            row=1,column=2,columnspan=2,sticky='e')
+        ToolTip(self.printer_margins_check,lambda:self.printer_hint_var.get() or
+                self.display_text('Поля: слева / сверху / справа / снизу'))
         for widget in self.settings_inner.grid_slaves():
             row=int(widget.grid_info()['row'])
             if row>=5:widget.grid_configure(row=row+3)
@@ -157,6 +174,11 @@ class ProductionMixin:
         else:
             try:name='Пользовательский лист';w=self._number(self.paper_w_var);h=self._number(self.paper_h_var)
             except ValueError:return self.display_text('Свой размер')
+        binding=self.printer_binding
+        if binding and key==self.paper_var.get() and binding.get('paper_id')==key:
+            from .printer_settings import EPOCH
+            if binding.get('epoch')==EPOCH and sorted(binding.get('source_size',()))==sorted((w,h)):
+                w,h=sorted(binding['size'])
         if self.unit_var.get()=='in':return f'{name} · {w/25.4:.3f} × {h/25.4:.3f} in'
         return f'{name} · {w:g} × {h:g} '+self.display_text('мм')
 
@@ -243,7 +265,7 @@ class ProductionMixin:
             except ValueError:pass
         self.production_hint.grid() if repeat or booklet or exact else self.production_hint.grid_remove()
 
-    def read_layout(self):
+    def read_layout(self, *, ignore_printer=False):
         mode=self.mode_var.get();repeat=mode=='Тираж';fixed=mode=='Буклет' and self.booklet_method_var.get()=='Точный размер страницы'
         layout=self._legacy_read_layout()
         key=self.paper_var.get();custom=self.paper_store.presets.get(key)
@@ -269,11 +291,88 @@ class ProductionMixin:
             layout=replace(layout,booklet_page_size=(self._number(self.booklet_w_var),self._number(self.booklet_h_var)),booklet_copies=copies,trim_mode={'Нет':'none','Линии':'lines','Метки':'marks','Метки и линии':'both'}[self.trim_var.get()],trim_inset=0)
         if self.trim_var.get()=='Метки и линии' and layout.mode in ('booklet','postcard'):
             layout=replace(layout,trim_mode='both')
+        if not ignore_printer:
+            from .printer_settings import binding_matches
+            binding=self.printer_binding
+            hardware=self.printer_margins_var.get()
+            confirmed=binding_matches(binding,layout) and (not hardware or binding.get('margins') is not None)
+            if hardware and not confirmed:
+                self.request_printer_margins(layout)
+            if confirmed or (hardware and binding_matches(binding,layout,confirmed=False)):
+                layout=replace(layout,paper_width=binding['size'][0],paper_height=binding['size'][1],
+                               driver_margins=binding['margins'] if hardware else None)
+                self.printer_hint_var.set(self.active_project.print_options.get('printer','')+
+                    (': '+' / '.join(f'{v:.2f}' for v in binding['margins'].values())+' мм' if binding['margins'] else ''))
+            elif hardware and self.layout is not None and self.layout.paper_id==layout.paper_id and self.layout.mode==layout.mode:
+                layout=replace(layout,paper_width=self.layout.paper_width,paper_height=self.layout.paper_height,
+                               driver_margins=self.layout.driver_margins)
+            else:self.printer_hint_var.set('')
+        self.margin_entry.configure(state='disabled' if self.printer_margins_var.get() else 'normal')
         return layout
+
+    def toggle_printer_margins(self):
+        if self.printer_margins_var.get():
+            self._margin_query_key=None
+            self.refresh()
+        else:
+            self._margin_query_key=None
+            if self._margin_query:self._margin_query.cancel()
+            previous=self._margin_messages.pop(self.active_project.uid,None)
+            if previous and self.status_var.get()==previous:self.status_var.set('')
+            self.preview_driver_margins=None
+            self.refresh()
+
+    def open_printer_settings(self):
+        if getattr(self,'_print_dialog',None):
+            self._print_dialog.window.lift();return
+        from .print_dialog import PrintDialog
+        try:self._print_dialog=PrintDialog(self,setup_only=True,layout=self.read_layout(ignore_printer=True))
+        except Exception as error:messagebox.showerror('Поля принтера',str(error),parent=self.root)
+
+    def request_printer_margins(self,layout):
+        from .printer_settings import QUERIES,probe_default,binding_for
+        from .windows_print import WindowsPrinter,save_devmode
+        project=self.active_project
+        options=project.print_options
+        name=options.get('printer')
+        key=(project.uid,layout.page_size,layout.mode,layout.binding_edge,repr(options.get('devmode')))
+        if self._margin_query_key==key:return
+        if self._margin_query:self._margin_query.cancel()
+        self._margin_query_key=key
+        self._margin_messages[project.uid]='Обновление полей…'
+        future=QUERIES.submit(probe_default,WindowsPrinter(),name,layout,options.get('devmode'))
+        self._margin_query=future
+        def poll():
+            if self._closing or key!=self._margin_query_key:return
+            if not future.done():self.root.after(70,poll);return
+            if self.active_project.uid!=project.uid:
+                self._margin_query_key=None
+                return
+            try:
+                resolved_name,settings,paper=future.result()
+                self.printer_binding=binding_for(layout,paper)
+                self.preview_driver_margins=paper.margins
+                project.print_options.update(printer=resolved_name,devmode=save_devmode(settings))
+                previous=self._margin_messages.pop(project.uid,None)
+                if previous and self.status_var.get()==previous:self.status_var.set('')
+                self.refresh()
+            except Exception as error:
+                from .diagnostics import record
+                record('printer.margins.error',printer=name,error=str(error))
+                self._margin_messages[project.uid]='Не удалось получить поля. Нажмите «Настроить поля…» для повтора.'
+                self.refresh()
+        self.root.after(70,poll)
 
     def refresh(self):
         self._legacy_refresh()
         if not self.layout:return
+        self.paper_combo._sync()
+        if self.printer_margins_var.get():
+            from .printer_settings import binding_matches
+            if (not binding_matches(self.printer_binding,self.read_layout(ignore_printer=True))
+                    or self.printer_binding.get('margins') is None):
+                self._state(self.print_button,False)
+                self.status_var.set(self._margin_messages.get(self.active_project.uid,'Обновление полей…'))
         layout=self.layout;parts=[]
         values=layout.bleed.values()
         factor=25.4 if self.unit_var.get()=='in' else 1

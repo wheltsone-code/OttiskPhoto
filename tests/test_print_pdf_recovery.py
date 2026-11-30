@@ -199,7 +199,8 @@ class PDFAndNativeContracts(unittest.TestCase):
             Image.new('RGB',(20,30),'red').save(path)
             for physical in ((2100,2970),(0,0)):
                 dc, gdi = Mock(), Mock()
-                caps = {110:physical[0],111:physical[1],88:254,90:254,112:3,113:4}
+                caps = {110:physical[0],111:physical[1],88:254,90:254,112:3,113:4,
+                        8:max(0,physical[0]-10),10:max(0,physical[1]-12)}
                 dc.GetDeviceCaps.side_effect = caps.__getitem__
                 dc.GetHandleOutput.return_value = 123
                 dc.StartDoc.return_value = 42

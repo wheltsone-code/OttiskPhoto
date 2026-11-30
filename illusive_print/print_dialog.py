@@ -1,5 +1,6 @@
 """Per-job printer settings and confirmation; workers never touch Tk."""
 import queue
+from dataclasses import replace
 from uuid import uuid4
 import tkinter as tk
 from tkinter import ttk
@@ -10,7 +11,7 @@ from .color_management import OutputProfile, ProfileStore, installed_profiles
 from .core import page_count, page_items, effective_ppi
 from .metadata import APP_NAME, set_icon
 from .print_job import PrintJob, PrintSnapshot
-from .widgets import CapsuleButton, RoundedCombo
+from .widgets import CapsuleButton, RoundedCombo, FoldSection
 from .windows_print import WindowsPrinter
 from .diagnostics import record
 
@@ -19,12 +20,16 @@ APP_COLOR = f"Цветом управляет {APP_NAME}"
 
 
 class PrintDialog:
-    def __init__(self, app, backend=None, store=None):
+    def __init__(self, app, backend=None, store=None, *, setup_only=False, layout=None):
         self.app = app
+        self.setup_only=setup_only
+        self._query=None
+        self._query_generation=0
+        self._needs_apply=False
         self.project = app.active_project
         self.token = uuid4().hex
         self.managed = False
-        self.snapshot = PrintSnapshot.capture(app.photos, app.layout, app.correction, app.page)
+        self.snapshot = PrintSnapshot.capture(app.photos, layout or app.layout, app.correction, app.page)
         self.backend, self.store = backend or WindowsPrinter(), store or ProfileStore()
         self.job, self.settings, self.paper = PrintJob(), None, None
         self.inspection_error = ''
@@ -87,15 +92,19 @@ class PrintDialog:
         if self.snapshot.layout.duplex:
             edge='короткому' if self.snapshot.layout.binding_edge=='short' else 'длинному'
             warning = f"В свойствах принтера включите двустороннюю печать с переворотом по {edge} краю. " + warning
-        ttk.Label(box, text=warning, wraplength=505, style="Muted.TLabel").grid(row=6, column=0, columnspan=2, sticky="w", pady=8)
+        self.details=FoldSection(box,'Подробности',opened=False)
+        self.details.grid(row=14,column=0,columnspan=2,sticky='ew',pady=(5,0))
+        ttk.Label(self.details.body,text=warning,wraplength=490,style='Muted.TLabel').pack(fill='x')
+        self.details_var=tk.StringVar()
+        ttk.Label(self.details.body,textvariable=self.details_var,wraplength=490,style='Muted.TLabel').pack(fill='x',pady=4)
         ttk.Label(box, textvariable=self.problem_var, foreground="#ad275b", wraplength=505).grid(row=7, column=0, columnspan=2, sticky="w")
         ttk.Separator(box).grid(row=8, column=0, columnspan=2, sticky="ew", pady=8)
         ttk.Label(box, textvariable=self.summary_var, wraplength=505, font=("Segoe UI", 10, "bold")).grid(row=9, column=0, columnspan=2, sticky="w")
         ttk.Label(box, textvariable=self.progress_var, wraplength=505).grid(row=10, column=0, columnspan=2, sticky="w", pady=8)
         controls = ttk.Frame(box)
         controls.grid(row=11, column=0, columnspan=2, sticky="ew")
-        self.override_box = ttk.Frame(box)
-        self.override_box.grid(row=12, column=0, columnspan=2, sticky='ew', pady=(6, 0))
+        self.override_box = ttk.Frame(self.details.body)
+        self.override_box.pack(fill='x',pady=(6,0))
         self.return_properties_button = CapsuleButton(self.override_box, text='Вернуться в свойства', command=self.properties)
         self.return_properties_button.pack(side='left', padx=(0, 5))
         self.override_button = CapsuleButton(self.override_box, text='Печатать с настройками драйвера', command=self.confirm_override)
@@ -104,6 +113,8 @@ class PrintDialog:
         self.cancel_button.pack(side="left")
         self.confirm_button = CapsuleButton(controls, text="Печатать", style="Accent.TButton", command=self.confirm)
         self.confirm_button.pack(side="right")
+        self.apply_button=CapsuleButton(self.details.body,text='Применить бумагу и поля',command=self.apply_driver_layout)
+        self.apply_button.pack(fill='x',pady=(5,0))
         self.inputs = (self.printer_combo, self.ppi_combo, self.scope_combo, self.color_combo, self.properties_button, self.profile_combo)
         self.printer_var.trace_add("write", self.printer_changed)
         self.color_var.trace_add("write", self.color_changed)
@@ -115,7 +126,7 @@ class PrintDialog:
             previous = options.get('printer', default)
             self.printer_var.set(previous if previous in printers else printers[0])
             saved = options.get('devmode')
-            if saved and self.printer_var.get()==options.get('printer'):
+            if saved and self.printer_var.get()==options.get('printer') and not isinstance(self.backend,WindowsPrinter):
                 from .windows_print import restore_devmode
                 try:
                     self.settings=restore_devmode(saved,self.settings)
@@ -126,6 +137,12 @@ class PrintDialog:
         else:
             self.problem_var.set("В Windows нет доступных принтеров. Установите драйвер и откройте диалог заново. " + printer_error)
         self.color_changed()
+        if setup_only:
+            self.window.title(app.display_text('Поля принтера'))
+            self.confirm_button.configure(text='Готово',command=self.apply_driver_layout)
+            self.window.bind('<Return>',lambda e:self.apply_driver_layout())
+            for child in box.grid_slaves():
+                if int(child.grid_info()['row']) in (1,2,3,5,14):child.grid_remove()
         self.window._owned_variables=[v for v in vars(self).values() if isinstance(v,tk.Variable)]
         self.window.grab_set()
         self._poll_job = self.window.after(70, self.poll)
@@ -133,6 +150,7 @@ class PrintDialog:
 
     def destroyed(self, event):
         if event.widget == self.window:
+            if self._query:self._query.cancel()
             if not self.managed:self.job.cancel()
             if self._poll_job:
                 self.window.after_cancel(self._poll_job)
@@ -150,6 +168,12 @@ class PrintDialog:
     def printer_changed(self, *_):
         self.problem_var.set("")
         self.settings, self.paper, self.inspection_error = None, None, ''
+        self.app.preview_driver_margins=None
+        if isinstance(self.backend,WindowsPrinter):
+            options=self.project.print_options
+            saved=options.get('devmode') if options.get('printer')==self.printer_var.get() else None
+            self.query_driver(saved=saved)
+            return
         try:
             self.settings = self.backend.configure(self.printer_var.get(), self.snapshot.layout)
             self.inspect_current()
@@ -163,11 +187,77 @@ class PrintDialog:
         try:
             self.paper = self.backend.inspect(self.printer_var.get(), self.settings)
             self.app.preview_driver_margins=getattr(self.paper,'margins',None)
+            if not self.setup_only:self.apply_driver_layout(automatic=True)
             if self.app.preview_driver_margins:self.app.draw_preview(fast=True)
         except Exception as error:
             self.inspection_error = str(error)
 
+    def query_driver(self, *, saved=None, settings=None):
+        from .printer_settings import QUERIES,probe
+        if self._query:self._query.cancel()
+        self._query_generation+=1
+        generation=self._query_generation
+        self.paper=None
+        self.inspection_error='Получение параметров принтера…'
+        self._query=QUERIES.submit(probe,self.backend,self.printer_var.get(),self.snapshot.layout,saved,settings)
+        self.update_summary()
+        def poll():
+            if not self.window.winfo_exists() or generation!=self._query_generation:return
+            if not self._query.done():self.window.after(70,poll);return
+            try:
+                self.settings,self.paper=self._query.result()
+                self.inspection_error=''
+                self.app.preview_driver_margins=self.paper.margins
+                if not self.setup_only:self.apply_driver_layout(automatic=True)
+                self.app.draw_preview(fast=True)
+                self.restore_profile()
+            except Exception as error:self.inspection_error=str(error)
+            self.update_summary()
+        self.window.after(70,poll)
+
+    def apply_driver_layout(self,automatic=False):
+        if self.paper is None or self.settings is None or self.managed:return 'break'
+        from .windows_print import same_paper,save_devmode,compatible_paper
+        from .printer_settings import binding_for
+        app=self.app
+        try:
+            app._margin_query_key=None
+            if app._margin_query:app._margin_query.cancel()
+            raw=app.read_layout(ignore_printer=True)
+            compatible=compatible_paper(raw,self.paper)
+            if automatic and not compatible:return 'break'
+            if not compatible:
+                question=(f'{raw.paper_width:g} × {raw.paper_height:g} мм → '
+                          f'{self.paper.width:g} × {self.paper.height:g} мм ({self.paper.name}).\n'
+                          'Изменить размер листа и перестроить макет? Размер изделий в точном режиме сохранится.')
+                if not messagebox.askyesno('Применить бумагу и поля',question,parent=self.window,default='no'):return 'break'
+                w,h=sorted((self.paper.width,self.paper.height))
+                app.paper_var.set('Свой размер')
+                app.paper_w_var.set(f'{w:.6f}');app.paper_h_var.set(f'{h:.6f}')
+                app.orientation_var.set('Альбомная' if self.paper.width>self.paper.height else 'Книжная')
+                raw=app.read_layout(ignore_printer=True)
+            enabled=self.setup_only or app.printer_margins_var.get()
+            app.printer_binding=binding_for(raw,self.paper,require_margins=enabled)
+            if enabled:app.printer_margins_var.set(True)
+            app.preview_driver_margins=self.paper.margins
+            self.project.print_options.update(printer=self.printer_var.get(),devmode=save_devmode(self.settings))
+            previous=app._margin_messages.pop(self.project.uid,None)
+            if previous and app.status_var.get()==previous:app.status_var.set('')
+            app.refresh()
+            if app.layout is None:raise ValueError(app.status_var.get())
+            self.snapshot=PrintSnapshot.capture(app.photos,app.layout,app.correction,app.page)
+            self._needs_apply=False
+            self.update_summary()
+            if self.setup_only and not automatic:self.close()
+        except Exception as error:
+            self._needs_apply=True
+            self.inspection_error=str(error)
+            self.problem_var.set(str(error))
+        return 'break'
+
     def format_problem(self):
+        if self._needs_apply:
+            return self.inspection_error or 'Не удалось подготовить макет для выбранного принтера.'
         if self.paper is not None:
             return self.paper.mismatch(self.snapshot.layout)
         w, h = self.snapshot.layout.page_size
@@ -184,8 +274,10 @@ class PrintDialog:
             returned = self.backend.properties(self.window.winfo_id(), self.printer_var.get(), self.settings)
             if returned is not None:
                 self.settings = returned
-                self.inspect_current()
-                self.restore_profile()
+                if isinstance(self.backend,WindowsPrinter):self.query_driver(settings=returned)
+                else:
+                    self.inspect_current()
+                    self.restore_profile()
         except Exception as error:
             self.inspection_error = str(error)
             self.paper = None
@@ -229,37 +321,62 @@ class PrintDialog:
         dimensions = (self.paper.width, self.paper.height) if self.paper else layout.page_size
         orientation = "альбомная" if dimensions[0] > dimensions[1] else "книжная"
         icc = f" · ICC: {self.profile.name}" if self.profile else " · sRGB"
-        driver_size = (f'{self.paper.name + " " if self.paper.name else ""}({self.paper.width:g} × {self.paper.height:g} мм)'
+        number=lambda v:f'{v:.2f}'.rstrip('0').rstrip('.')
+        driver_size = (f'{self.paper.name + " " if self.paper.name else ""}({number(self.paper.width)} × {number(self.paper.height)} мм)'
                        if self.paper else 'Формат бумаги драйвера не подтверждён')
         self.summary_var.set(f"{self.printer_var.get() or 'Принтер не выбран'} · Бумага: {driver_size} · "
                              f"{orientation} · {self.ppi_var.get()} ppi · {scope} · "
                              f"{self.snapshot.prints(self.current)} отпечатков\nМакет: {layout.paper_width:g} × {layout.paper_height:g} мм\n{self.color_var.get()}{icc}")
         if self.paper and (self.paper.width < layout.paper_width - .1 or self.paper.height < layout.paper_height - .1):
             self.summary_var.set(self.summary_var.get() + '\nКрая макета могут быть обрезаны')
-        if self.paper:
+        warning=''
+        if self.paper and not self.setup_only:
             from .production_geometry import clipping_warning
             warning=clipping_warning(self.snapshot.photos,layout,self.paper,self.snapshot.current_page if self.current else None)
             if warning:self.summary_var.set(self.summary_var.get()+'\n'+warning)
-        mismatch = self.format_problem()
-        self.problem_var.set(mismatch)
-        if mismatch:
-            self.override_box.grid()
+        self.details_var.set(self.summary_var.get())
+        if self.setup_only:
+            margins=' / '.join(f'{v:.2f}' for v in self.paper.margins.values()) if self.paper and self.paper.margins else '—'
+            self.summary_var.set(f'Бумага: {driver_size}\nПоля: {margins} мм')
         else:
-            self.override_box.grid_remove()
+            self.summary_var.set(f'{self.printer_var.get()}\n{driver_size} · {orientation}\n'
+                f'{scope} · {self.snapshot.prints(self.current)} отпечатков · {self.ppi_var.get()} ppi')
+        mismatch = self.format_problem()
+        if self.setup_only:
+            mismatch='' if self.paper is not None and self.paper.margins is not None else self.inspection_error
+        self.problem_var.set(mismatch)
+        if warning and not mismatch and layout.mode in ('exact','repeat','booklet','postcard'):
+            self.problem_var.set('Часть изображения или меток находится за границей печати.')
+        if mismatch and not self.setup_only:
+            self.override_box.pack(fill='x',pady=(6,0))
+            self.apply_button.pack(fill='x',pady=(5,0))
+        else:
+            self.override_box.pack_forget()
+            self.apply_button.pack_forget()
         valid = self.settings is not None and self.paper is not None and not mismatch
         valid &= self.color_var.get() != APP_COLOR or self.profile is not None
         valid &= self.job.state not in ("queued", "preparing", "sending", "sent")
         self.confirm_button.configure(state="normal" if valid else "disabled")
         manual_valid = (self.settings is not None and self.job.state not in ('queued', 'preparing', 'sending', 'sent')
                         and (self.color_var.get() != APP_COLOR or self.profile is not None))
+        if self._query and not self._query.done():manual_valid=False
+        if self.app.printer_margins_var.get() and mismatch:manual_valid=False
         self.override_button.configure(state='normal' if manual_valid else 'disabled')
-        self.return_properties_button.configure(state='normal' if self.settings is not None and manual_valid else 'disabled')
+        ready=self.settings is not None and self.job.state=='idle' and (self._query is None or self._query.done())
+        self.return_properties_button.configure(state='normal' if ready else 'disabled')
+        self.properties_button.configure(state='normal' if ready else 'disabled')
+        if hasattr(self,'apply_button'):
+            self.apply_button.configure(state='normal' if self.paper is not None and self.settings is not None and self.job.state=='idle' else 'disabled')
+        if self.setup_only:
+            self.override_box.pack_forget()
+            self.confirm_button.configure(state='normal' if self.paper is not None and self.paper.margins is not None else 'disabled')
         record('printer.summary', printer=self.printer_var.get(), summary=self.summary_var.get(), problem=mismatch)
 
     def confirm_override(self):
         return self.confirm(manual=True)
 
     def confirm(self, manual=False):
+        if self.setup_only:return self.apply_driver_layout()
         if self._confirming or self.managed or self.job.state in ("queued", "preparing", "sending", "sent"):
             return "break"
         self.update_summary()
@@ -268,7 +385,7 @@ class PrintDialog:
         # Recheck at the last boundary; changing global driver defaults cannot
         # silently alter this captured per-job DEVMODE.
         try:
-            self.inspect_current()
+            if not isinstance(self.backend,WindowsPrinter):self.inspect_current()
             mismatch = self.format_problem()
             if mismatch and not manual:
                 self.problem_var.set(mismatch)

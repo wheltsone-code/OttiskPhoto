@@ -86,9 +86,9 @@ class PrintCoreTests(unittest.TestCase):
         square = replace(layout, print_width=40, print_height=40)
         enlarged = replace(square, driver_margins=EdgeInsets(10, 1, 10, 1))
         self.assertEqual(square.count, 6)
-        self.assertEqual(enlarged.count, 6)
-        self.assertEqual(enlarged.effective_margins, EdgeInsets(3, 3, 3, 3))
-        self.assertEqual(page_count([Photo(self.paths[0], copies=10)], enlarged), 2)
+        self.assertEqual(enlarged.count, 3)
+        self.assertEqual(enlarged.effective_margins, EdgeInsets(10, 1, 10, 1))
+        self.assertEqual(page_count([Photo(self.paths[0], copies=10)], enlarged), 4)
         self.assertTrue(all((cell.width, cell.height) == (40, 40) for cell in enlarged.cells()))
 
     def test_last_sheet_preserves_grid_and_equal_a4_halves(self):

@@ -1,0 +1,50 @@
+{
+  "version": "1.3.2",
+  "frozen": true,
+  "checks": {
+    "large_photo_pdf_psd_import": true,
+    "independent_projects_and_duplicates": true,
+    "switch_preserves_physical_layout": true,
+    "different_printers_parallel_and_same_printer_sequential": true,
+    "queued_cancel_and_double_submit_guard": true,
+    "edit_and_close_origin_during_output": true,
+    "new_project_shortcut_during_output": true,
+    "ru_en_mm_in": true,
+    "snapshot_driver_settings_and_worker_threads": true,
+    "background_pdf_other_active_project": true,
+    "session_roundtrip_no_print_replay": true,
+    "bounded_switch_stress": true
+  },
+  "measurements": {
+    "synchronous_fixture_import_seconds": 0.8126167000009445,
+    "warm_switch_ms": {
+      "median": 62.99014999967767,
+      "maximum": 85.64130000013392,
+      "samples": 20
+    },
+    "switch_stress_60_rss_before_after": [
+      331259904,
+      331988992
+    ],
+    "sampled_peak_working_set_bytes": 451411968,
+    "heartbeat_max_gap_seconds": 0.8353022000010242,
+    "heartbeat_samples": 97
+  },
+  "backend_calls": [
+    [
+      "Device B",
+      1,
+      {},
+      17768
+    ],
+    [
+      "Device A",
+      2,
+      {
+        "private": "original vendor data"
+      },
+      23520
+    ]
+  ],
+  "passed": true
+}

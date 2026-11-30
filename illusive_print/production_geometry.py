@@ -12,11 +12,12 @@ def rotated_edges(edges):
 
 def spread_grid(layout):
     w,h=layout.booklet_page_size
+    margins=layout.effective_margins
     candidates=[]
     for cw,ch,turned in ((2*w,h,False),(h,2*w,True)):
         e=rotated_edges(layout.bleed) if turned else layout.bleed
-        cols=max(0,math.floor((layout.paper_width-2*layout.margin+layout.gap+1e-8)/(cw+e.left+e.right+layout.gap)))
-        rows=max(0,math.floor((layout.paper_height-2*layout.margin+layout.gap+1e-8)/(ch+e.top+e.bottom+layout.gap)))
+        cols=max(0,math.floor((layout.paper_width-margins.left-margins.right+layout.gap+1e-8)/(cw+e.left+e.right+layout.gap)))
+        rows=max(0,math.floor((layout.paper_height-margins.top-margins.bottom+layout.gap+1e-8)/(ch+e.top+e.bottom+layout.gap)))
         candidates.append((cols,rows,cw,ch,turned))
     return max(candidates,key=lambda g:(g[0]*g[1],not g[4]))
 
@@ -43,8 +44,9 @@ def spread_rects(layout,page=0):
     ow,oh=w+e.left+e.right,h+e.top+e.bottom
     gw=used_cols*ow+max(0,used_cols-1)*layout.gap
     gh=used_rows*oh+max(0,used_rows-1)*layout.gap
-    x=layout.margin+(layout.paper_width-2*layout.margin-gw)*{'left':0,'center':.5,'right':1}[layout.align_x]+e.left
-    y=layout.margin+(layout.paper_height-2*layout.margin-gh)*{'top':0,'center':.5,'bottom':1}[layout.align_y]+e.top
+    margins=layout.effective_margins
+    x=margins.left+(layout.paper_width-margins.left-margins.right-gw)*{'left':0,'center':.5,'right':1}[layout.align_x]+e.left
+    y=margins.top+(layout.paper_height-margins.top-margins.bottom-gh)*{'top':0,'center':.5,'bottom':1}[layout.align_y]+e.top
     rects=tuple(Rect(x+(i%cols)*(ow+layout.gap),y+(i//cols)*(oh+layout.gap),w,h) for i in range(n))
     return tuple(mirror_rect(r,layout) for r in rects) if page%2 else rects
 
@@ -133,7 +135,8 @@ def fold_guides(layout,page):
         turned=spread_grid(layout)[4]
         return tuple((r.x,r.y+r.height/2,r.x+r.width,r.y+r.height/2) if turned else
                      (r.x+r.width/2,r.y,r.x+r.width/2,r.y+r.height) for r in spread_rects(layout,page))
-    return ((layout.paper_width/2,layout.margin,layout.paper_width/2,layout.paper_height-layout.margin),)
+    e=layout.effective_margins
+    return ((layout.paper_width/2,e.top,layout.paper_width/2,layout.paper_height-e.bottom),)
 
 
 STROKE_MM = .1
@@ -321,9 +324,9 @@ def output_segments(layout,page,limit=None):
             if layout.fold_marks=='line':result.append((x0,y0,x1,y1))
             elif x0==x1:result.extend(((x0,max(0,y0-2),x0,y0),(x1,y1,x1,min(layout.paper_height,y1+2))))
             else:result.extend(((max(0,x0-2),y0,x0,y0),(x1,y1,min(layout.paper_width,x1+2),y1)))
-    m=layout.margin
-    if layout.center_line=='vertical':result.append((layout.paper_width/2,m,layout.paper_width/2,layout.paper_height-m))
-    if layout.center_line=='horizontal':result.append((m,layout.paper_height/2,layout.paper_width-m,layout.paper_height/2))
+    e=layout.effective_margins
+    if layout.center_line=='vertical':result.append((layout.paper_width/2,e.top,layout.paper_width/2,layout.paper_height-e.bottom))
+    if layout.center_line=='horizontal':result.append((e.left,layout.paper_height/2,layout.paper_width-e.right,layout.paper_height/2))
     return merge_segments(result)
 
 
@@ -416,5 +419,5 @@ def clipping_warning(photos,layout,paper,current=None):
         lines=layout.output_segments(page,len(page_items(photos,layout,page)))
         points=[(v.x,v.y,v.x+v.width,v.y+v.height) for v in occupied]+list(lines)
         if any(min(x0,x1)<e.left-.1 or min(y0,y1)<e.top-.1 or max(x0,x1)>right+.1 or max(y0,y1)>bottom+.1 for x0,y0,x1,y1 in points):
-            return f'Содержимое или метки заходят в непечатаемую область драйвера. Поля: {e.left:g} / {e.top:g} / {e.right:g} / {e.bottom:g} мм; возможна обрезка.'
+            return f'Содержимое или метки заходят в непечатаемую область драйвера. Поля: {e.left:.2f} / {e.top:.2f} / {e.right:.2f} / {e.bottom:.2f} мм; возможна обрезка.'
     return ''

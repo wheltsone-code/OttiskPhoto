@@ -4,6 +4,11 @@
 import-module рядом с EXE. Python, Illustrator, CorelDRAW и средства разработки
 устанавливать не требуется. Все документы обрабатываются локально.
 
+Версия 1.3.3: упрощённое окно печати, автоматическое согласование 10×15 см / 4×6″,
+аппаратные поля принтера и краткие сообщения вместо лишних подтверждений.
+Точный размер фотографий сохраняется. Тип бумаги, качество и режим «Без полей»
+выбираются в свойствах драйвера. Физическая печать в этом этапе не проверялась.
+
 Новые возможности: независимые проекты во вкладках, общая очередь печати/PDF,
 фоновый вывод, восстановление рабочей сессии. Ctrl+N/O/W/P, Ctrl+Tab/Shift+Tab.
 В версии 1.3.1 добавлен TIFF (.tif/.tiff), включая отдельные элементы страниц.
@@ -13,6 +18,10 @@ import-module рядом с EXE. Python, Illustrator, CorelDRAW и средст�
 Автоматическая повторная отправка после сбоя или перезапуска не выполняется.
 
 Extract the whole archive and run OttiskPhoto.exe. Keep import-module beside it.
+Version 1.3.3 simplifies printing, matches 10×15 cm / 4×6 inch photo paper,
+and reads hardware margins without extra confirmations. Exact photo sizes are
+preserved. Select media, quality and borderless mode in driver properties.
+Physical printing was not tested in this update. See OPERATOR_PRINT_REPORT.md.
 Independent project tabs, asynchronous printing/PDF, output queue and session
 recovery are included. Submission to the spooler does not confirm physical print
 completion. Print jobs are never replayed automatically after an error/restart.

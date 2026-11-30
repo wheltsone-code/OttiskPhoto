@@ -38,7 +38,6 @@ class PrintSnapshot:
     @classmethod
     def capture(cls, photos, layout, correction, page):
         from .vector_import import fixed_document
-        layout = replace(layout, driver_margins=None)
         fixed=tuple(JobPhoto.capture(p,fixed_document(p.path)) for p in photos)
         validate_output(fixed, layout)
         return cls(fixed, layout, correction, page, tuple(p.path.resolve() for p in photos))

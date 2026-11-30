@@ -13,7 +13,7 @@ from .core import Photo, Correction, Layout, EdgeInsets, CardTemplate
 PROJECT_FIELDS = (
     'selected', 'selected_rows', 'selection_anchor', '_selected_instance', 'page',
     'layout', 'correction', 'preview_before', 'sheet_zoom', 'sheet_pan',
-    'preview_driver_margins', 'global_curve', '_undo_stack',
+    'preview_driver_margins', 'printer_binding', 'global_curve', '_undo_stack',
     '_custom_initialized', '_custom_ratio', '_active_mode', '_mode_settings',
     '_fold_states', '_fold_mode', 'print_sequence', 'panel_ids',
     'booklet_cover_ids', 'booklet_interior_ids', '_booklet_seen',
