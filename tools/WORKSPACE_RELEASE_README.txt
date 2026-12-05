@@ -4,6 +4,15 @@
 import-module рядом с EXE. Python, Illustrator, CorelDRAW и средства разработки
 устанавливать не требуется. Все документы обрабатываются локально.
 
+Версия 1.3.4: восстановлено управление цветом Canon/Windows при печати и после
+начала каждой страницы. Для ICC-преобразования в программе повторная системная
+коррекция остаётся выключенной. Для ручного дуплекса на фотобумаге доступны
+отдельные проходы лицевых/оборотных сторон с выбором порядка оборотов.
+HEIC с SDR NCLX без ICC преобразуется в sRGB; встроенный ICC имеет приоритет.
+В драйвере выберите тип фактически используемой бумаги и подходящее качество.
+Режим «Нет» в цветокоррекции драйвера используйте только с выходным ICC программы.
+Подробности и границы проверки: PRINT_COLOR_REPORT.md.
+
 Версия 1.3.3: упрощённое окно печати, автоматическое согласование 10×15 см / 4×6″,
 аппаратные поля принтера и краткие сообщения вместо лишних подтверждений.
 Точный размер фотографий сохраняется. Тип бумаги, качество и режим «Без полей»
@@ -22,6 +31,13 @@ Version 1.3.3 simplifies printing, matches 10×15 cm / 4×6 inch photo paper,
 and reads hardware margins without extra confirmations. Exact photo sizes are
 preserved. Select media, quality and borderless mode in driver properties.
 Physical printing was not tested in this update. See OPERATOR_PRINT_REPORT.md.
+Version 1.3.4 restores driver colour management before printing and on each page,
+while keeping the application-output-ICC path free of a second system transform.
+Manual photo-paper duplex uses separate front/back passes with selectable order.
+SDR HEIC NCLX profiles without ICC are converted to sRGB; embedded ICC takes priority.
+Select the actual paper type and quality in driver properties. Use driver colour
+correction None only when applying an output ICC in the application.
+See PRINT_COLOR_REPORT.md for evidence and physical-print verification limits.
 Independent project tabs, asynchronous printing/PDF, output queue and session
 recovery are included. Submission to the spooler does not confirm physical print
 completion. Print jobs are never replayed automatically after an error/restart.

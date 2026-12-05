@@ -8,6 +8,13 @@ from tkinter import ttk, filedialog as native_files, messagebox as native_messag
 
 
 EN = {
+    'Только лицевые стороны':'Front sides only',
+    'Только оборотные стороны':'Back sides only',
+    'Обороты в обратном порядке':'Back sides in reverse order',
+    'Двусторонняя печать недоступна с текущими настройками бумаги. Canon разрешает ручной дуплекс не для всех типов носителя. Выберите подходящий тип бумаги в свойствах или печатайте отдельно «Только лицевые стороны» и «Только оборотные стороны».':
+        'Duplex is unavailable with the current paper settings. Canon allows manual duplex only for certain media. Choose compatible media in Properties, or print Front sides only and Back sides only separately.',
+    'Ручной переворот: сначала напечатайте лицевые стороны. Дождитесь окончания печати, переверните стопу и загрузите её для печати на чистой стороне. Выберите порядок оборотов по порядку подачи стопы. Перед тиражом проверьте направление подачи на одном листе.':
+        'Manual flip: print front sides first. Wait until printing finishes, turn the stack over and reload it to print on the blank sides. Choose the back-side order to match the stack feed order. Test the feed direction on one sheet before printing a batch.',
     'Поля:':'Margins:',
     'Принтер занят. Повторите запрос.':'Printer is busy. Retry the query.',
     'Режим или край двусторонней печати не совпадает с макетом.':'Duplex mode or binding does not match the layout.',

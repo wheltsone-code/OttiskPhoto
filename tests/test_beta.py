@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import patch, Mock, call
 
 from PIL import Image, ImageChops, ImageCms
 from pypdf import PdfReader
@@ -353,7 +353,7 @@ class WindowsAdapterTests(unittest.TestCase):
                 used = create.call_args.args[1]
                 self.assertEqual(used.DriverData, dm.DriverData)
                 self.assertEqual(used.ICMMethod, 1)
-                gdi.SetICMMode.assert_called_once_with(123, 4)
+                self.assertEqual(gdi.SetICMMode.call_args_list, [call(123, 4)] * 2)
                 dc.StartDoc.assert_called_once_with("Test")
                 dib.return_value.draw.assert_called_once_with(123, (-48, -60, 2314, 3483))
                 dc.EndDoc.assert_called_once()

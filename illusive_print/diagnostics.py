@@ -54,7 +54,8 @@ def record(event, **values):
 
 def devmode(settings):
     result = {key: getattr(settings, key, None) for key in
-              ('PaperSize', 'PaperWidth', 'PaperLength', 'FormName', 'Orientation', 'Scale', 'Copies', 'Fields')}
+              ('PaperSize', 'PaperWidth', 'PaperLength', 'FormName', 'Orientation', 'Scale', 'Copies', 'Fields',
+               'ICMMethod', 'ICMIntent', 'Color', 'MediaType', 'PrintQuality', 'YResolution', 'Duplex')}
     data = getattr(settings, 'DriverData', b'')
     result.update(private_size=len(data), private_sha256=hashlib.sha256(data).hexdigest())
     return result

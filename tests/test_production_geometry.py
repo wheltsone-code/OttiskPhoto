@@ -59,7 +59,7 @@ class ProductionGeometryTests(unittest.TestCase):
         from illusive_print.production_geometry import clipping_warning
         layout=Layout(mode='repeat',paper_width=210,paper_height=297,print_width=60,print_height=40,margin=0,repeat_duplex=True)
         paper=DriverPaper(210,297,duplex_supported=False,margins=EdgeInsets(8,8,8,8))
-        self.assertIn('автоматическую',paper.mismatch(layout))
+        self.assertIn('бумаги',paper.mismatch(layout))
         photo=Photo(Path('front.png'));layout=replace(layout,repeat_front=photo.uid)
         self.assertEqual(clipping_warning([photo],layout,paper),'')
         self.assertIn('непечатаемую',clipping_warning([photo],replace(layout,align_x='left',align_y='top'),paper))

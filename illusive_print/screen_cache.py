@@ -14,7 +14,7 @@ def persistent_screen(function):
         path,modified,length,page,bucket,*raster_page=args
         cache=document_cache()
         digest=source_digest(path,modified,length)
-        key=cache.key(('screen-v2',pillow_version,digest,page,bucket,tuple(raster_page),'sRGB-white-u16'))
+        key=cache.key(('screen-v3',pillow_version,digest,page,bucket,tuple(raster_page),'sRGB-white-u16-nclx'))
         found=cache.get(key,'.png')
         if found:
             try:

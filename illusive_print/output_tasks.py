@@ -38,7 +38,7 @@ class OutputTask:
     printer: str = ''
     settings: object = None
     backend: object = None
-    current: bool = False
+    current: bool | str = False
     profile: object = None
     manual: bool = False
     destination: Path | None = None
@@ -117,7 +117,7 @@ class OutputManager:
                 current=current, profile=profile, manual=manual,
                 original_paths=tuple(set(snapshot.original_paths)|{p.path.resolve() for p in snapshot.photos}))
             task.job.total = len(snapshot.pages(current))
-            task.sheets = task.job.total//2 if snapshot.layout.duplex else task.job.total
+            task.sheets = task.job.total//2 if snapshot.layout.duplex and current not in ('fronts','backs','backs_reverse') else task.job.total
             task.job.title = name
             return self._enqueue(task)
         except Exception:

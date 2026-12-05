@@ -68,7 +68,11 @@ class PrintDialog:
         self.printer_combo.grid(row=0, column=1, sticky="ew")
         self.ppi_combo = RoundedCombo(box, self.ppi_var, ("300", "600"), width=34)
         self.ppi_combo.grid(row=1, column=1, sticky="ew")
-        self.scope_combo = RoundedCombo(box, self.scope_var, ("Все листы", "Текущий лист"), width=34)
+        scopes = ("Все листы", "Текущий лист")
+        if self.snapshot.layout.duplex:
+            scopes += ("Только лицевые стороны", "Только оборотные стороны", "Обороты в обратном порядке")
+        if self.scope_var.get() not in scopes:self.scope_var.set(scopes[0])
+        self.scope_combo = RoundedCombo(box, self.scope_var, scopes, width=34)
         self.scope_combo.grid(row=2, column=1, sticky="ew")
         self.color_combo = RoundedCombo(box, self.color_var, (PRINTER_COLOR, APP_COLOR), width=34)
         self.color_combo.grid(row=3, column=1, sticky="ew")
@@ -89,9 +93,12 @@ class PrintDialog:
         warning = (edge_hint +
                    "Приложение печатает в масштабе 100%; драйвер может обрезать края листа.\n"
                    "«Без полей», внутреннее увеличение и цветокоррекцию драйвера проверить нельзя — задайте их вручную в свойствах.")
+        warning += (' При управлении цветом принтером выберите в драйвере «Согласование с драйвером» или ICM. '
+                    '«Нет» используйте только при преобразовании через выходной ICC в программе.')
         if self.snapshot.layout.duplex:
             edge='короткому' if self.snapshot.layout.binding_edge=='short' else 'длинному'
-            warning = f"В свойствах принтера включите двустороннюю печать с переворотом по {edge} краю. " + warning
+            warning = (f"Для печати одним заданием включите в свойствах двустороннюю печать с переворотом по {edge} краю. "
+                       "Если драйвер не разрешает её для выбранной бумаги, печатайте лицевые и оборотные стороны отдельно. " + warning)
         self.details=FoldSection(box,'Подробности',opened=False)
         self.details.grid(row=14,column=0,columnspan=2,sticky='ew',pady=(5,0))
         ttk.Label(self.details.body,text=warning,wraplength=490,style='Muted.TLabel').pack(fill='x')
@@ -120,7 +127,8 @@ class PrintDialog:
         self.color_var.trace_add("write", self.color_changed)
         self.icc_var.trace_add("write", self.profile_changed)
         self.ppi_var.trace_add("write", self.update_summary)
-        self.scope_var.trace_add("write", self.update_summary)
+        self._side_scope = self.current in ('fronts', 'backs', 'backs_reverse')
+        self.scope_var.trace_add("write", self.scope_changed)
         if printers:
             default = self.backend.default()
             previous = options.get('printer', default)
@@ -158,7 +166,22 @@ class PrintDialog:
 
     @property
     def current(self):
+        if self.scope_var.get() == 'Только лицевые стороны':return 'fronts'
+        if self.scope_var.get() == 'Только оборотные стороны':return 'backs'
+        if self.scope_var.get() == 'Обороты в обратном порядке':return 'backs_reverse'
         return self.scope_var.get() == "Текущий лист"
+
+    def scope_changed(self, *_):
+        side_scope = self.current in ('fronts', 'backs', 'backs_reverse')
+        if side_scope != self._side_scope:
+            self._side_scope = side_scope
+            if isinstance(self.backend, WindowsPrinter):
+                from .windows_print import save_devmode
+                self.query_driver(saved=save_devmode(self.settings) if self.settings is not None else None)
+            else:
+                self.settings = self.backend.configure(self.printer_var.get(), self.snapshot.driver_layout(self.current))
+                self.inspect_current()
+        self.update_summary()
 
     def profile_key(self):
         layout = self.snapshot.layout
@@ -175,7 +198,7 @@ class PrintDialog:
             self.query_driver(saved=saved)
             return
         try:
-            self.settings = self.backend.configure(self.printer_var.get(), self.snapshot.layout)
+            self.settings = self.backend.configure(self.printer_var.get(), self.snapshot.driver_layout(self.current))
             self.inspect_current()
         except Exception as error:
             self.inspection_error = str(error)
@@ -199,7 +222,7 @@ class PrintDialog:
         generation=self._query_generation
         self.paper=None
         self.inspection_error='Получение параметров принтера…'
-        self._query=QUERIES.submit(probe,self.backend,self.printer_var.get(),self.snapshot.layout,saved,settings)
+        self._query=QUERIES.submit(probe,self.backend,self.printer_var.get(),self.snapshot.driver_layout(self.current),saved,settings)
         self.update_summary()
         def poll():
             if not self.window.winfo_exists() or generation!=self._query_generation:return
@@ -259,7 +282,7 @@ class PrintDialog:
         if self._needs_apply:
             return self.inspection_error or 'Не удалось подготовить макет для выбранного принтера.'
         if self.paper is not None:
-            return self.paper.mismatch(self.snapshot.layout)
+            return self.paper.mismatch(self.snapshot.driver_layout(self.current))
         w, h = self.snapshot.layout.page_size
         return f'Макет: {w:g} × {h:g} мм.\nФормат бумаги драйвера не подтверждён. {self.inspection_error}'
 
@@ -318,6 +341,8 @@ class PrintDialog:
         scope = f"текущий лист {self.snapshot.current_page + 1} из {count}" if self.current else f"все листы: {count}"
         if layout.duplex:
             scope=(f"текущий лист {self.snapshot.current_page//2+1} из {count//2} · 2 стороны" if self.current else f"все листы: {count//2} · {count} сторон")
+        if self.current in ('fronts', 'backs', 'backs_reverse'):
+            scope=f'{self.scope_var.get()} · {len(self.snapshot.pages(self.current))} листов'
         dimensions = (self.paper.width, self.paper.height) if self.paper else layout.page_size
         orientation = "альбомная" if dimensions[0] > dimensions[1] else "книжная"
         icc = f" · ICC: {self.profile.name}" if self.profile else " · sRGB"
@@ -345,6 +370,10 @@ class PrintDialog:
         if self.setup_only:
             mismatch='' if self.paper is not None and self.paper.margins is not None else self.inspection_error
         self.problem_var.set(mismatch)
+        if self.current in ('fronts', 'backs', 'backs_reverse') and not mismatch:
+            self.problem_var.set('Ручной переворот: сначала напечатайте лицевые стороны. Дождитесь окончания печати, '
+                'переверните стопу и загрузите её для печати на чистой стороне. Выберите порядок оборотов по порядку подачи стопы. '
+                'Перед тиражом проверьте направление подачи на одном листе.')
         if warning and not mismatch and layout.mode in ('exact','repeat','booklet','postcard'):
             self.problem_var.set('Часть изображения или меток находится за границей печати.')
         if mismatch and not self.setup_only:

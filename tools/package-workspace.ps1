@@ -1,4 +1,4 @@
-param([string]$Version = '1.3.3')
+param([string]$Version = '1.3.4')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -7,8 +7,10 @@ $distribution = Join-Path $projectRoot 'dist'
 $executable = Join-Path $distribution 'OttiskPhoto.exe'
 $baseArchive = Join-Path $distribution 'OttiskPhoto-1.2.0-Windows-x64.zip'
 $targetArchive = Join-Path $distribution "OttiskPhoto-$Version-Windows-x64.zip"
-# 1.3.3 changes printing/UI only; converter runtime and upstream notices remain unchanged.
-if ($Version -ne '1.3.3') { throw 'Review the base runtime and release notes before packaging another version.' }
+# Reviewed for 1.3.4: printing/colour changes do not alter the converter runtime.
+# Inkscape/Ghostscript binaries, licences and corresponding source links remain
+# identical to the already distributed 1.2.0 base archive.
+if ($Version -ne '1.3.4') { throw 'Review the base runtime and release notes before packaging another version.' }
 if ((Get-Item -LiteralPath $executable).VersionInfo.ProductVersion -ne $Version) { throw 'EXE version mismatch' }
 Copy-Item -LiteralPath $baseArchive -Destination $targetArchive -Force
 $archive = [IO.Compression.ZipFile]::Open($targetArchive, [IO.Compression.ZipArchiveMode]::Update)
@@ -20,6 +22,7 @@ try {
         'TIFF_REPORT.md' = Join-Path $projectRoot 'TIFF_REPORT.md'
         'OPERATOR_PRINT_REPORT.md' = Join-Path $projectRoot 'OPERATOR_PRINT_REPORT.md'
         'PRINTER_UPDATE_REPORT.md' = Join-Path $projectRoot 'PRINTER_UPDATE_REPORT.md'
+        'PRINT_COLOR_REPORT.md' = Join-Path $projectRoot 'PRINT_COLOR_REPORT.md'
     }
     foreach ($name in $releaseFiles.Keys) {
         $entry = $archive.GetEntry($name)

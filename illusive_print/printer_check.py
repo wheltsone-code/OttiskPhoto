@@ -94,6 +94,77 @@ def run(app,output):
         checks['independent_project_policy_and_manual_margin_restoration']=True
         app.new_project();assert not app.printer_margins_var.get()
         checks['new_project_starts_without_printer_policy']=True
+        # Regression: Canon disables duplex for Glossy Photo Paper (320), but
+        # a separately selected manual pass must still print as real simplex.
+        from .core import Layout, load_source
+        from .windows_print import save_devmode
+        from .color_management import to_srgb
+        from .preview import load_preview_source
+        from pillow_heif import register_heif_opener
+        register_heif_opener()
+        heic=output/'p3-nclx.heic'
+        Image.new('RGB',(64,64),(180,90,60)).save(heic,format='HEIF',quality=-1,chroma=444,
+            icc_profile=None,color_primaries=12,transfer_characteristics=13,matrix_coefficients=0)
+        with Image.open(heic) as opened:
+            expected=to_srgb(opened)
+            assert expected.tobytes()!=opened.tobytes()
+        assert load_source(heic).tobytes()==expected.tobytes()
+        assert load_preview_source(heic).tobytes()==expected.tobytes()
+        checks['heif_nclx_p3_converts_in_full_and_screen_paths']=True
+        app.add_paths([heic]);app.mode_var.set('Открытка со сгибом')
+        app.paper_var.set('A4');app.orientation_var.set('Альбомная');app.refresh()
+        glossy=backend.configure(name,app.layout)
+        glossy.MediaType=320;glossy.Fields|=0x2000000
+        app.active_project.print_options={'printer':name,'devmode':save_devmode(glossy)}
+        dialog=PrintDialog(app,backend=backend)
+        wait(lambda:dialog.paper is not None)
+        assert dialog.settings.MediaType==320
+        assert dialog.paper.duplex_supported is False
+        assert dialog.confirm_button.cget('state')=='disabled'
+        for scope in ('Только лицевые стороны','Только оборотные стороны','Обороты в обратном порядке'):
+            dialog.scope_var.set(scope)
+            wait(lambda:dialog.paper is not None and dialog._query.done())
+            assert dialog.settings.MediaType==320
+            assert dialog.settings.Duplex==1
+            assert dialog.confirm_button.cget('state')=='normal',dialog.problem_var.get()
+            assert not dialog.format_problem()
+            assert app.layout.duplex
+        capture(dialog.window,output/'manual-pass.png')
+        checks['canon_glossy_kept_and_manual_simplex_passes_enabled']=True
+        dialog.scope_var.set('Все листы')
+        wait(lambda:dialog.paper is not None and dialog._query.done())
+        assert dialog.confirm_button.cget('state')=='disabled'
+        dialog.close();dialog=None
+        plain=backend.configure(name,Layout(mode='postcard',paper_id='A4',paper_width=297,paper_height=210))
+        plain.MediaType=1;plain.Fields|=0x2000000
+        plain=backend.configure(name,app.layout,saved=save_devmode(plain))
+        assert backend.inspect(name,plain).duplex_supported is True
+        checks['canon_plain_paper_accepts_driver_duplex']=True
+        # Exercise the actual Canon DC and SetICMMode, substituting only the
+        # spool/page boundaries and DIB transport. No native StartDoc is called.
+        import ctypes
+        from ctypes import wintypes
+        from unittest.mock import Mock
+        simplex=backend.configure(name,Layout(paper_id='A4'),saved=save_devmode(glossy))
+        gdi=ctypes.WinDLL('gdi32',use_last_error=True)
+        gdi.SetICMMode.argtypes=[wintypes.HDC,ctypes.c_int];gdi.SetICMMode.restype=ctypes.c_int
+        observed=[]
+        for managed,expected_mode in ((False,2),(True,4)):
+            native=backend._dc(name,simplex)
+            dc=Mock(wraps=native)
+            dc.StartDoc=Mock(return_value=12345)
+            # Reproduce StartPage's documented loss of ICM state.
+            dc.StartPage=Mock(side_effect=lambda:gdi.SetICMMode(native.GetHandleOutput(),1))
+            dc.EndPage=Mock();dc.EndDoc=Mock();dc.AbortDoc=Mock()
+            modes=[]
+            with patch.object(backend,'_dc',return_value=dc),patch('PIL.ImageWin.Dib') as dib:
+                dib.return_value.draw.side_effect=lambda *args:modes.append(gdi.SetICMMode(native.GetHandleOutput(),3))
+                backend.submit(name,simplex,[source,source],Layout(paper_id='A4'),managed,'No spool: colour verification')
+            assert modes==[expected_mode,expected_mode],modes
+            observed.append({'owner':'application' if managed else 'driver','page_icm_states':modes})
+            dc.AbortDoc.assert_not_called()
+        report['native_colour_probe']=observed
+        checks['native_canon_icm_on_each_page_and_application_icc_bypass']=True
         report['physical_printing']='not invoked; no confirmation/submission was performed'
     except Exception:
         report['error']=traceback.format_exc()

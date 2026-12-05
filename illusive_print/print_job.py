@@ -44,6 +44,13 @@ class PrintSnapshot:
 
     def pages(self, current):
         count = page_count(self.photos, self.layout)
+        if current in ('fronts', 'backs', 'backs_reverse'):
+            if not self.layout.duplex:
+                raise ValueError('Печать по сторонам доступна только для двустороннего макета.')
+            # Feed/output stack order varies by printer. Never omit blank
+            # backs: each front needs its mate, in the chosen stack order.
+            if current == 'fronts':return range(0, count, 2)
+            return range(1, count, 2) if current == 'backs' else range(count - 1, 0, -2)
         if current:
             if not 0 <= self.current_page < count:
                 raise ValueError("Текущий лист недоступен.")
@@ -52,6 +59,12 @@ class PrintSnapshot:
                 return (first,first+1)
             return (self.current_page,)
         return range(count)
+
+    def driver_layout(self, current):
+        # Render the original imposition, but transport a manual pass as simplex.
+        if current in ('fronts', 'backs', 'backs_reverse'):
+            return replace(self.layout, mode='exact', repeat_duplex=False)
+        return self.layout
 
     def prints(self, current):
         if self.layout.mode=='repeat' and not current:
@@ -118,7 +131,7 @@ class PrintJob:
                     self.events.put(("cancelled", "Печать отменена. Задание не создано."))
                     return
                 options = {'allow_driver_settings': True} if allow_driver_settings else {}
-                job_id = backend.submit(printer, settings, paths, snapshot.layout, profile is not None,
+                job_id = backend.submit(printer, settings, paths, snapshot.driver_layout(current), profile is not None,
                                         getattr(self,'title',f"{APP_NAME} · {len(pages)} листов"), before_start=self.commit, **options)
                 self.state = "sent"
                 self.job_id = job_id

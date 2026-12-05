@@ -109,7 +109,10 @@ class DriverPaper:
     def mismatch(self, layout) -> str:
         orientation = lambda w, h: "альбомная" if w > h else "книжная"
         if layout.duplex and self.duplex_supported is False:
-            return 'Драйвер не заявляет автоматическую двустороннюю печать. Проверьте ручной переворот в свойствах драйвера; для явной отправки используйте «Печатать с настройками драйвера».'
+            return ('Двусторонняя печать недоступна с текущими настройками бумаги. '
+                    'Canon разрешает ручной дуплекс не для всех типов носителя. '
+                    'Выберите подходящий тип бумаги в свойствах или печатайте отдельно '
+                    '«Только лицевые стороны» и «Только оборотные стороны».')
         if self.duplex_mode is not None:
             expected=(3 if layout.binding_edge=='short' else 2) if layout.duplex else 1
             if self.duplex_mode!=expected:
@@ -354,10 +357,16 @@ class WindowsPrinter:
             gdi = ctypes.WinDLL("gdi32", use_last_error=True)
             gdi.SetICMMode.argtypes = [wintypes.HDC, ctypes.c_int]
             gdi.SetICMMode.restype = ctypes.c_int
-            # DONE_OUTSIDEDC disables WCS AND legacy halftone matching. In the
-            # default mode only system matching is disabled, leaving the driver.
-            if not gdi.SetICMMode(dc.GetHandleOutput(), 4 if app_managed else 1):
-                raise OSError("Windows не разрешила задать режим управления цветом. Задание не создано.")
+            # Driver-managed sRGB needs ICM_ON. ICM_OFF overrides the enabled
+            # DEVMODE/DC state and can disable the driver's ICC matching.
+            # App-managed pixels have already received their output transform.
+            icm_mode = 4 if app_managed else 2  # DONE_OUTSIDEDC / ON
+            def set_color_mode():
+                if not gdi.SetICMMode(dc.GetHandleOutput(), icm_mode):
+                    raise OSError('Windows не разрешила задать режим управления цветом.')
+            set_color_mode()  # Validate before creating any spool job.
+            record('printer.color', printer=name, owner='application' if app_managed else 'driver',
+                   icm_mode=icm_mode, icm_method=dm.ICMMethod, input_space='device RGB' if app_managed else 'sRGB')
             try:paper = self.inspect_dc(dc,dm)
             except ValueError:
                 if not allow_driver_settings or layout.driver_margins:raise
@@ -383,6 +392,9 @@ class WindowsPrinter:
             started = True
             for path in paths:
                 dc.StartPage()
+                # StartPage restores the DC; Microsoft requires enabling ICM
+                # again for each page, before any DIB pixels are transferred.
+                set_color_mode()
                 with Image.open(path) as image:
                     ImageWin.Dib(image).draw(dc.GetHandleOutput(),
                                            (-offset_x, -offset_y, width - offset_x, height - offset_y))
