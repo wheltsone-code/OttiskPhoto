@@ -9,6 +9,7 @@ from .core import Photo, SUPPORTED
 from .document_sources import pdf_pages
 from .tiff_sources import TIFF_EXTENSIONS, tiff_pages
 from .preview import load_preview_source
+from .color_management import for_display
 from .vector_import import VECTOR_EXTENSIONS, prepare_document, ImportCancelled, cancelled
 from .i18n import localize_tree, messagebox
 from .metadata import set_icon
@@ -53,6 +54,7 @@ class ImportMixin:
                 try: events.put(value, timeout=.05); return
                 except queue.Full: pass
             raise ImportCancelled()
+        input_policy = self.input_policy
         def worker():
             acquired=False
             try:
@@ -90,7 +92,9 @@ class ImportMixin:
                         for page in pages:
                             cancelled(event)
                             if (path,page) in existing: emit(('skip',)); continue
-                            photo=Photo(path,**({'tiff_page':page} if is_tiff else {'pdf_page':page}))
+                            photo=Photo(path,profile_policy=input_policy,**({'tiff_page':page} if is_tiff else {'pdf_page':page}))
+                            from .input_profiles import describe
+                            describe(photo)
                             image=load_preview_source(photo)
                             cancelled(event)
                             thumb=ImageOps.contain(image,(90,72),Image.Resampling.LANCZOS)
@@ -135,7 +139,7 @@ class ImportMixin:
                     self.remember_thumbnail(photo,thumb)
                     project.photos.append(photo)
                     if active:
-                        image=ImageTk.PhotoImage(thumb,master=self.root)
+                        image=ImageTk.PhotoImage(for_display(thumb),master=self.root)
                         self.thumbnail_images.append(image)
                         self._add_thumbnail(len(self.photos)-1,image)
                     job['existing'].add((photo.path,photo.source_page)); job['added']+=1; changed=True

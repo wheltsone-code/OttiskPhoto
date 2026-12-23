@@ -57,7 +57,7 @@ class SelectionViewLocaleTests(unittest.TestCase):
         app.root.update()
         self.assertEqual([p.path for p in app.photos], [self.paths[1], self.paths[3]])
         self.assertTrue(all(path.exists() for path in self.paths))
-        self.assertIn('Отпечатков: 2', app.counter_var.get())
+        self.assertIn('2 отпечатка', app.counter_var.get())
         self.assertEqual(app.page, 0)
         # Delete inside Copies edits text rather than removing the photo row.
         app.copy_vars[0].set('12')

@@ -38,8 +38,9 @@ class AsyncPreviewMixin:
 
     def preview_frame(self, scale):
         apply = not self.preview_before
-        heavy = apply and any(effective_correction(p,self.correction).teal_orange != 'none'
-                              for _,p in page_items(self.photos,self.layout,self.page))
+        heavy = apply and any(c.teal_orange != 'none' or any(c.tones)
+                              for _,p in page_items(self.photos,self.layout,self.page)
+                              for c in (effective_correction(p,self.correction),))
         heavy = heavy or getattr(self,'_interactive_background',False)
         if not heavy:
             if self._preview_pending:
@@ -51,6 +52,10 @@ class AsyncPreviewMixin:
         layout,page,correction = self.layout,self.page,self.correction
         key = (tuple(tuple(vars(p).items()) for p in photos),layout,page,correction,scale,apply)
         if key == self._preview_ready_key:
+            # A → B → A before B completes: invalidate B even though A is cached.
+            if self._preview_pending:
+                self.cancel_async_preview()
+                self._preview_ready_key = key
             return self._preview_renderer.frame
         if key == self._preview_failed_key or (self._preview_pending and key == self._preview_request_key):
             return None
@@ -84,7 +89,7 @@ class AsyncPreviewMixin:
                     PreviewRenderer().prepare(photos,layout,near,correction,scale,apply)
         self._preview_worker.submit(self._preview_generation,render,prefetch)
         if self._preview_poll_job is None:
-            self._preview_poll_job = self.root.after(16,self.poll_preview)
+            self._preview_poll_job = self.root.after(8,self.poll_preview)
         return None
 
     def poll_preview(self):
@@ -109,4 +114,4 @@ class AsyncPreviewMixin:
         except queue.Empty:
             pass
         if self._preview_pending:
-            self._preview_poll_job = self.root.after(16,self.poll_preview)
+            self._preview_poll_job = self.root.after(8,self.poll_preview)

@@ -87,7 +87,7 @@ class PrintCoreTests(unittest.TestCase):
         enlarged = replace(square, driver_margins=EdgeInsets(10, 1, 10, 1))
         self.assertEqual(square.count, 6)
         self.assertEqual(enlarged.count, 3)
-        self.assertEqual(enlarged.effective_margins, EdgeInsets(10, 1, 10, 1))
+        self.assertEqual(enlarged.effective_margins, EdgeInsets(10, 3, 10, 3))
         self.assertEqual(page_count([Photo(self.paths[0], copies=10)], enlarged), 4)
         self.assertTrue(all((cell.width, cell.height) == (40, 40) for cell in enlarged.cells()))
 

@@ -55,28 +55,100 @@ def _nclx_to_srgb(image, profile):
     return result
 
 
-def to_srgb(image: Image.Image) -> Image.Image:
-    """Never claim a broken/unsupported embedded ICC has been converted."""
+DEFAULT_POLICY = ("srgb", 1, True, "srgb")
+
+
+@lru_cache(maxsize=12)
+def _profile_file(path, modified, size):
+    if size > 16*1024*1024:
+        raise ValueError("ICC > 16 MB")
+    return OutputProfile.read(Path(path))
+
+
+def profile_bytes(key):
+    if key == "srgb":
+        return srgb_bytes()
+    from .rgb_profiles import BUILTINS,matrix_profile
+    if key in BUILTINS:
+        return matrix_profile(*BUILTINS[key])
+    path = Path(key)
+    stat = path.stat()
+    return _profile_file(key, stat.st_mtime_ns, stat.st_size).data
+
+
+@lru_cache(maxsize=16)
+def _transform(source, target, mode, intent, bpc):
+    return ImageCms.buildTransformFromOpenProfiles(
+        ImageCms.ImageCmsProfile(BytesIO(source)), ImageCms.ImageCmsProfile(BytesIO(target)),
+        mode, "RGB", renderingIntent=intent,
+        flags=ImageCms.Flags.BLACKPOINTCOMPENSATION if bpc and intent != 3 else 0)
+
+
+def convert_rgb(image, source, target, intent, bpc):
+    if source == target and image.mode == "RGB":
+        return image
+    return ImageCms.applyTransform(image, _transform(source,target,image.mode,intent,bpc))
+
+
+def prepare_working(image, policy=DEFAULT_POLICY):
+    """Return pixels in the requested space; do not relabel an unconverted source."""
+    target, intent, bpc, fallback = policy
+    source = image.info.get("icc_profile")
+    nclx = image.info.get("nclx_profile")
+    if not source and nclx:
+        if nclx.get("transfer_characteristics")==13 and nclx.get("color_primaries") in (1,12):
+            source = profile_bytes("display-p3" if nclx["color_primaries"]==12 else "srgb")
+        else:
+            image = _nclx_to_srgb(image, nclx)
+            source = srgb_bytes()
+    if not source and image.mode == "CMYK":
+        import warnings
+        warnings.warn("CMYK без ICC: цвет приблизительный / Untagged CMYK: approximate colour")
+        image = image.convert("RGB")
+        source = srgb_bytes()
+    if not source:
+        if "srgb" in image.info or image.getexif().get(40961) == 1:
+            fallback = "srgb"
+        elif image.getexif().get(40961) == 2:
+            fallback = "adobe-1998"
+        elif "chromaticity" in image.info and image.info.get("gamma"):
+            from .rgb_profiles import matrix_profile
+            try:
+                source = matrix_profile("PNG cHRM",tuple(image.info["chromaticity"]),1/image.info["gamma"])
+            except (ArithmeticError,ValueError,TypeError):
+                pass
+        source = source or profile_bytes(fallback)
+    if source == srgb_bytes() and target in ("srgb","keep") and image.mode=="RGB":
+        result = image.copy()
+        result.info["icc_profile"] = source
+        return result
+    profile = ImageCms.ImageCmsProfile(BytesIO(source))
+    space = profile.profile.xcolor_space.strip()
+    mode = image.mode if image.mode in ("CMYK","LAB","L") else "RGB"
+    if mode == "L" and space == "RGB":
+        mode = "RGB"
+    if space != {"L":"GRAY"}.get(mode,mode):
+        raise ValueError(f"{space} ICC / {mode}")
+    dest = source if target == "keep" else profile_bytes(target)
+    result = convert_rgb(image.convert(mode),source,dest,intent,bpc) if target != "keep" else image.convert(mode)
+    result.info["icc_profile"] = dest
+    return result
+
+
+def to_srgb(image: Image.Image, policy=DEFAULT_POLICY) -> Image.Image:
+    """Normalise only at the common correction/display/output boundary."""
     if image.mode.startswith('I;16'):
         import numpy as np
         metadata = image.info.copy()
         values = np.asarray(image).astype(np.uint32)
         image = Image.fromarray(((values+128)//257).astype(np.uint8))
         image.info.update(metadata)
-    embedded = image.info.get("icc_profile")
     alpha = image.convert("RGBA").getchannel("A") if "A" in image.getbands() or "transparency" in image.info else None
-    if embedded:
-        try:
-            profile = ImageCms.ImageCmsProfile(BytesIO(embedded))
-            mode = image.mode if image.mode in ("RGB", "CMYK", "LAB", "L") else "RGB"
-            result = ImageCms.profileToProfile(image.convert(mode), profile,
-                                               ImageCms.ImageCmsProfile(BytesIO(srgb_bytes())), outputMode="RGB")
-        except (OSError, ValueError, TypeError, ImageCms.PyCMSError) as error:
-            raise ValueError(f"Встроенный ICC не читается или несовместим: {error}. Фото не импортировано.") from error
-    elif image.info.get('nclx_profile'):
-        result = _nclx_to_srgb(image, image.info['nclx_profile'])
-    else:
-        result = image.convert("RGB")
+    try:
+        working = prepare_working(image, policy)
+        result = convert_rgb(working,working.info["icc_profile"],srgb_bytes(),policy[1],policy[2])
+    except (OSError, ValueError, TypeError, ImageCms.PyCMSError) as error:
+        raise ValueError(f"Встроенный ICC не читается или несовместим: {error}. Фото не импортировано.") from error
     if alpha is not None:
         white = Image.new("RGB", result.size, "white")
         white.paste(result, mask=alpha)
@@ -84,6 +156,25 @@ def to_srgb(image: Image.Image) -> Image.Image:
     result.info["icc_profile"] = srgb_bytes()
     result.info.pop('nclx_profile', None)
     return result
+
+
+
+@lru_cache(maxsize=1)
+def _monitor_transform():
+    # Tk does not colour manage PhotoImage. Query the Windows default display
+    # once, at first presentation; never use its profile for print or export.
+    try:
+        display = ImageCms.get_display_profile()
+        if display is not None and display.profile.xcolor_space.strip()=="RGB":
+            return _transform(srgb_bytes(),display.tobytes(),"RGB",1,True)
+    except (AttributeError,OSError,ValueError,TypeError,ImageCms.PyCMSError):
+        pass
+    return None
+
+
+def for_display(image):
+    transform = _monitor_transform()
+    return ImageCms.applyTransform(image,transform) if transform is not None else image
 
 
 @dataclass(frozen=True)

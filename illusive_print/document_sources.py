@@ -61,7 +61,7 @@ def pdf_render(path, index, ppi=96):
     return _pdf_render(str(path.resolve()),stat.st_mtime_ns,stat.st_size,index,round(ppi,4))
 
 
-def psd_composite(path):
+def psd_composite(path,policy=("srgb",1,True,"srgb")):
     from psd_tools import PSDImage
     from psd_tools.constants import Resource
     psd = PSDImage.open(path)
@@ -73,7 +73,7 @@ def psd_composite(path):
     profile = psd.image_resources.get_data(Resource.ICC_PROFILE)
     if profile:
         image.info['icc_profile'] = profile
-    return to_srgb(image)
+    return to_srgb(image,policy)
 
 
 def parse_pages(text, count):

@@ -1,22 +1,27 @@
-param([string]$Version = '1.3.4')
+param([string]$Version = '2.2.0')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $distribution = Join-Path $projectRoot 'dist'
 $executable = Join-Path $distribution 'OttiskPhoto.exe'
+if ((Test-Path -LiteralPath (Join-Path $distribution "$Version/OttiskPhoto.exe")) -and
+    (!(Test-Path -LiteralPath $executable) -or (Get-Item -LiteralPath $executable).VersionInfo.ProductVersion -ne "$Version.0")) {
+    $executable = Join-Path $distribution "$Version/OttiskPhoto.exe"
+}
 $baseArchive = Join-Path $distribution 'OttiskPhoto-1.2.0-Windows-x64.zip'
 $targetArchive = Join-Path $distribution "OttiskPhoto-$Version-Windows-x64.zip"
-# Reviewed for 1.3.4: printing/colour changes do not alter the converter runtime.
+# Reviewed for 2.2.0: UI and printing changes do not alter the converter runtime.
 # Inkscape/Ghostscript binaries, licences and corresponding source links remain
 # identical to the already distributed 1.2.0 base archive.
-if ($Version -ne '1.3.4') { throw 'Review the base runtime and release notes before packaging another version.' }
-if ((Get-Item -LiteralPath $executable).VersionInfo.ProductVersion -ne $Version) { throw 'EXE version mismatch' }
+if ($Version -ne '2.2.0') { throw 'Review the base runtime and release notes before packaging another version.' }
+if ((Get-Item -LiteralPath $executable).VersionInfo.ProductVersion -ne "$Version.0") { throw 'EXE version mismatch' }
 Copy-Item -LiteralPath $baseArchive -Destination $targetArchive -Force
 $archive = [IO.Compression.ZipFile]::Open($targetArchive, [IO.Compression.ZipArchiveMode]::Update)
 try {
     $releaseFiles = @{
         'OttiskPhoto.exe' = $executable
+        'CHANGELOG.md' = Join-Path $projectRoot 'CHANGELOG.md'
         'MULTIPROJECT_REPORT.md' = Join-Path $projectRoot 'MULTIPROJECT_REPORT.md'
         'MULTIPROJECT_PLAN.md' = Join-Path $projectRoot 'MULTIPROJECT_PLAN.md'
         'TIFF_REPORT.md' = Join-Path $projectRoot 'TIFF_REPORT.md'

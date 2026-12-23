@@ -11,10 +11,15 @@ from dataclasses import replace
 class DriverQueries:
     def __init__(self):
         self.queue=queue.Queue(maxsize=8)
-        for _ in range(2):
-            threading.Thread(target=self._run,name='OttiskPrinterQuery',daemon=True).start()
+        self.start_lock = threading.Lock()
+        self.started = False
 
     def submit(self, function, *args):
+        with self.start_lock:
+            if not self.started:
+                for _ in range(2):
+                    threading.Thread(target=self._run,name='OttiskPrinterQuery',daemon=True).start()
+                self.started = True
         future=Future()
         try:self.queue.put_nowait((future,function,args))
         except queue.Full:future.set_exception(RuntimeError('Принтер занят. Повторите запрос.'))

@@ -37,7 +37,8 @@ class TiffCoreTests(unittest.TestCase):
         if not cmyk.exists():self.skipTest('No CMYK test ICC available')
         with Image.open(cmyk) as image:
             expected=ImageCms.profileToProfile(image,ImageCms.ImageCmsProfile(BytesIO(image.info['icc_profile'])),
-                ImageCms.ImageCmsProfile(BytesIO(srgb_bytes())),outputMode='RGB')
+                ImageCms.ImageCmsProfile(BytesIO(srgb_bytes())),outputMode='RGB',
+                renderingIntent=1,flags=ImageCms.Flags.BLACKPOINTCOMPENSATION)
         self.assertEqual(load_source(cmyk).tobytes(),expected.tobytes())
 
     def test_orientation_once_raw_and_lzw(self):

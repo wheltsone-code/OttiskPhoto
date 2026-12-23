@@ -33,6 +33,107 @@ class CompactPanelTests(unittest.TestCase):
         self.preferences.stop()
         self.temp.cleanup()
 
+    def test_photo_toolbar_replaces_inspector_and_survives_old_session_tab(self):
+        a = self.app
+        a.select_photo(0)
+        self.root.update()
+        self.assertIsNone(a.tab_labels[1])
+        for control in (a.fill_button, a.fit_button, a.rotate_button, a.zoom_button,
+                        a.zoom_out_button, a.flip_x_button, a.flip_y_button,
+                        a.reset_frame_button, a.apply_crop_button, a.pdf_size_button,
+                        a.profile_button, a.crop_scale):
+            self.assertIs(control.master, a.selected_box)
+        for index in (0, 2, 3):
+            a.show_tool(index)
+            self.root.update()
+            self.assertTrue(a.rotate_button.winfo_ismapped())
+        a.show_tool(1, restore=True)
+        self.assertEqual(a.tool_tab, 0)
+        a.rotate_button.invoke()
+        self.assertEqual(a.photos[0].rotation, 1)
+
+    def test_independent_curve_drag_and_empty_selection(self):
+        from types import SimpleNamespace
+        a = self.app
+        a.count_var.set('2')
+        a.select_photo(0)
+        a.photo_curve_button.invoke()
+        a.open_curves()
+        editor = a._curves_editor
+        point = lambda x, y: SimpleNamespace(**dict(zip(('x','y'),editor.to_canvas(x,y))))
+        editor.press(point(0, 0))
+        editor.release()
+        self.assertIsNone(a.photos[0].curve)
+        editor.press(point(120, 80))
+        editor.motion(point(115, 55))
+        own = a.photos[0].curve
+        self.assertIsNotNone(own)
+        self.assertEqual(len(a._undo_stack), 1)
+        a.select_photo(1)
+        editor.release()
+        self.assertIsNone(a.photos[1].curve)
+        a.temperature_var.set('20')
+        self.assertEqual(a.correction.temperature, .2)
+        self.assertIsNone(a.photos[0].correction)
+        a.selected = -1
+        a.selected_rows.clear()
+        a.sync_color_controls()
+        self.assertIsNone(a._curves_editor)
+        self.assertFalse(a.photo_curve_button.enabled)
+        self.assertEqual(a.global_curve, Correction().curve)
+        self.assertEqual(a.photos[0].curve, own)
+        a.undo()
+        self.assertIsNone(a.photos[0].curve)
+
+    def test_inner_units_modes_project_and_invalid_value(self):
+        a = self.app
+        a.mode_var.set('Буклет')
+        a.unit_var.set('in')
+        a.inner_entry.unit_display.set('0.25')
+        a.refresh()
+        valid = a.layout
+        self.assertAlmostEqual(valid.inner_margin, 6.35)
+        a.inner_entry.unit_display.set('25')
+        a.refresh()
+        self.assertIs(a.layout, valid)
+        a.language_var.set('English')
+        a.refresh()
+        self.assertIn('Inner margin: between 0 and', a.inner_error.cget('text'))
+        self.assertFalse(a.save_button.enabled)
+        self.assertFalse(a.print_button.enabled)
+        a.inner_entry.unit_display.set('0.25')
+        a.refresh()
+        self.assertTrue(a.save_button.enabled)
+        a.mode_var.set('Разделить лист')
+        self.assertEqual(a.layout.inner_margin, 0)
+        a.mode_var.set('Буклет')
+        project = a.active_project
+        a.new_project()
+        a.mode_var.set('Буклет')
+        self.assertEqual(a.layout.inner_margin, 0)
+        a.switch_project(project)
+        self.assertAlmostEqual(a.layout.inner_margin, 6.35)
+
+    def test_panel_gestures_do_not_recalculate_layout(self):
+        a = self.app
+        self.root.geometry('1080x640')
+        self.root.update()
+        a.refresh()
+        with patch.object(a, 'read_layout', wraps=a.read_layout) as read:
+            for index in (1,2,3,0):
+                a.show_tool(index)
+                self.root.update()
+                self.assertEqual(sum(p.winfo_ismapped() for p in a.pages),1)
+            for field in (a.margin_entry, a.paper_combo):
+                old = field.get()
+                field.event_generate('<MouseWheel>', delta=120)
+                self.root.update()
+                self.assertEqual(old, field.get())
+            a.show_tool(2)
+            self.root.update()
+            self.assertIsNone(a._refresh_job)
+            read.assert_not_called()
+
     def test_placement_and_square_summary(self):
         a = self.app
         a.mode_var.set('Задать размер фото')
@@ -62,7 +163,8 @@ class CompactPanelTests(unittest.TestCase):
 
     def test_collapsing_keeps_color_trim_and_pdf(self):
         a = self.app
-        self.assertTrue(a.color_section.opened)
+        self.assertFalse(a.color_section.opened)
+        self.assertFalse(a.curves_section.opened)
         a.mode_var.set('Задать размер фото')
         self.assertFalse(a.color_section.opened)
         self.assertFalse(a.trim_section.opened)
@@ -72,7 +174,7 @@ class CompactPanelTests(unittest.TestCase):
         before = render_page(a.photos, a.layout, 0, a.correction, 1).tobytes()
         paths = [Path(self.temp.name)/f'fold-{n}.pdf' for n in range(2)]
         export_pdf(paths[0], a.photos, a.layout, a.correction, ppi=300)
-        a.color_section.header.invoke(); a.trim_section.header.invoke()
+        a.show_tool(2); a.show_tool(3)
         self.root.update(); a.refresh()
         export_pdf(paths[1], a.photos, a.layout, a.correction, ppi=300)
         self.assertEqual(before, render_page(a.photos, a.layout, 0, a.correction, 1).tobytes())
@@ -87,8 +189,10 @@ class CompactPanelTests(unittest.TestCase):
         self.assertFalse(a.trim_entry.winfo_ismapped())
         self.assertFalse(a.trim_hint_label.winfo_ismapped())
         a.mode_var.set('Фото с рамкой')
-        self.assertFalse(a.color_section.opened)
-        self.assertFalse(a.trim_section.opened)
+        self.assertEqual(a.tool_tab,3)
+        a.show_tool(0)
+        self.assertFalse(a.color_section.winfo_ismapped())
+        self.assertFalse(a.trim_section.winfo_ismapped())
         self.root.update()
         self.assertLessEqual(a.settings_inner.winfo_reqheight(), a.settings_canvas.winfo_height())
         self.assertTrue(a.save_button.winfo_ismapped())
@@ -123,12 +227,13 @@ class CompactPanelTests(unittest.TestCase):
 
     def test_gradient_track_zero_step_focus_and_header_state(self):
         a=self.app
-        a.color_section.set_open(True)
+        a.show_tool(2)
         self.root.update()
         for control in (a.temperature_scale,a.tint_scale,a.saturation_scale):
             self.assertTrue(control.scale.find_withtag('gradient'))
             self.assertTrue(control.scale.find_withtag('neutral_mark'))
-            self.assertIn('0',[control.ticks.itemcget(i,'text') for i in control.ticks.find_all() if control.ticks.type(i)=='text'])
+            self.assertFalse(control.ticks.winfo_ismapped())
+            self.assertEqual(control.scale.get(),0)
             self.assertEqual(control.scale.cget('highlightcolor'),'#a82258')
         image=a.temperature_scale.scale._image
         left=self.root.tk.call(str(image),'get',0,3)

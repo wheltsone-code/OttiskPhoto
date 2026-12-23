@@ -16,8 +16,8 @@ def spread_grid(layout):
     candidates=[]
     for cw,ch,turned in ((2*w,h,False),(h,2*w,True)):
         e=rotated_edges(layout.bleed) if turned else layout.bleed
-        cols=max(0,math.floor((layout.paper_width-margins.left-margins.right+layout.gap+1e-8)/(cw+e.left+e.right+layout.gap)))
-        rows=max(0,math.floor((layout.paper_height-margins.top-margins.bottom+layout.gap+1e-8)/(ch+e.top+e.bottom+layout.gap)))
+        cols=max(0,math.floor((layout.paper_width-margins.left-margins.right+layout.gap+.005)/(cw+e.left+e.right+layout.gap)))
+        rows=max(0,math.floor((layout.paper_height-margins.top-margins.bottom+layout.gap+.005)/(ch+e.top+e.bottom+layout.gap)))
         candidates.append((cols,rows,cw,ch,turned))
     return max(candidates,key=lambda g:(g[0]*g[1],not g[4]))
 
@@ -120,7 +120,7 @@ def placements(photos,layout,page):
     items=page_items(photos,layout,page)
     result=[]
     for slot,((index,photo),cell) in enumerate(zip(items,side_cells(layout,page,len(items)))):
-        photo,area,auto=photo_slot(photo,cell,layout)
+        photo,area,auto=photo_slot(photo,cell,layout,slot)
         paint=bleed_rect(layout,area,slot)
         reference=area;source_box='trim'
         if photo.pdf_page is not None and not layout.card:
@@ -362,8 +362,8 @@ def render_placement(item,correction,size,apply_correction=True,*,screen=False):
     turns=rotation_turns(dimensions,reference,p,item.autorotate)
     p=replace(p,rotation=turns)
     cache=FULL_IMAGES if not screen and size[0]*size[1]>2000000 else PREVIEW_IMAGES
-    key=('production-screen' if screen else 'production-tile',_source_key(p.path),p.source_page,p.rotation,p.mode,p.zoom,p.offset_x,p.offset_y,p.flip_x,p.flip_y,
-         p.correction,p.curve,chosen,(item.trim.x-item.paint.x,item.trim.y-item.paint.y,item.trim.width,item.trim.height,item.paint.width,item.paint.height),
+    key=('production-screen' if screen else 'production-tile',_source_key(p.path),p.source_page,p.profile_policy,p.rotation,p.mode,p.zoom,p.offset_x,p.offset_y,p.flip_x,p.flip_y,
+         p.correction,p.curve,chosen,apply_correction,(item.trim.x-item.paint.x,item.trim.y-item.paint.y,item.trim.width,item.trim.height,item.paint.width,item.paint.height),
          None if item.reference is None else (item.reference.x-item.paint.x,item.reference.y-item.paint.y,item.reference.width,item.reference.height),item.source_box,size)
     tile=cache.get(key)
     if tile is not None:return tile

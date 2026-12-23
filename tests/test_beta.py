@@ -283,6 +283,7 @@ class BetaDialogTests(unittest.TestCase):
         self.assertEqual(len(self.backend.calls), 1)
 
     def test_rgb_checkbox_label_keyboard_tick_and_rounded_fields(self):
+        self.app.show_tool(2)
         self.assertFalse(hasattr(self.app, "auto_check"))
         self.assertTrue(self.app.read_layout().autorotate)
         self.assertIn("Размер фото", self.app.size_hint_var.get())
@@ -292,18 +293,22 @@ class BetaDialogTests(unittest.TestCase):
         import win32gui
         for window in (self.root, editor.window):
             self.assertTrue(win32gui.SendMessage(win32gui.GetParent(window.winfo_id()), 0x7F, 1, 0))
-        check = self.app.individual_color_check
+        check = self.app.scope_buttons[1]
         # Clicking the caption, not just its square, toggles the actual scope.
         check.event_generate("<ButtonPress-1>", x=100, y=15)
         check.event_generate("<ButtonRelease-1>", x=100, y=15)
         self.root.update()
         self.assertTrue(self.app.individual_color_var.get())
-        self.assertIn("✓", [check.itemcget(item, "text") for item in check.find_all() if check.type(item) == "text"])
-        self.assertEqual(self.app.photos[self.app.selected].curve, self.app.global_curve)
+        self.assertEqual(check.style_name, "Chosen.TButton")
+        self.app.temperature_var.set("15")
+        self.assertIsNone(self.app.photos[self.app.selected].curve)
+        self.assertIsNotNone(self.app.photos[self.app.selected].correction)
+        check = self.app.scope_buttons[0]
         check.focus_force()
         check.event_generate("<KeyPress-space>")
         self.root.update()
         self.assertFalse(self.app.individual_color_var.get())
+        self.assertEqual(self.app.photos[self.app.selected].correction.temperature,.15)
         self.assertIsNone(self.app.photos[self.app.selected].curve)
         for combo in (self.app.mode_combo, self.app.paper_combo, self.app.paper_orientation_combo):
             self.assertEqual(type(combo).__name__, "RoundedCombo")

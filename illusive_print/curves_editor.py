@@ -1,13 +1,16 @@
 """Non-modal composite RGB editor with shape-preserving 256-entry LUT."""
 
 import math
+import queue
+from dataclasses import replace
 import tkinter as tk
 from tkinter import ttk
 
 from PIL import ImageOps
 
-from .color import curve_lut
-from .core import Correction, correct_image, load_source
+from .color import curve_lut, IDENTITY
+from .core import correct_image
+from .preview_tasks import LatestPreview
 from .widgets import CapsuleButton
 from .metadata import set_icon
 from .i18n import localize_tree
@@ -24,10 +27,10 @@ class CurvesEditor:
         self.window.transient(app.root)  # Deliberately no grab/wait_window.
         self.window.resizable(False, False)
         self.window.configure(bg="#faf8fa")
-        self.window.geometry(f"334x454+{app.root.winfo_rootx() + max(260, app.root.winfo_width() // 2 - 70)}+{app.root.winfo_rooty() + 120}")
+        self.window.geometry(f"+{app.root.winfo_rootx() + max(260, app.root.winfo_width() // 2 - 70)}+{app.root.winfo_rooty() + 80}")
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         ttk.Label(self.window, text="Кривые RGB", font=("Segoe UI", 13, "bold")).pack(anchor="w", padx=14, pady=(10, 5))
-        ttk.Label(self.window, textvariable=app.color_scope_var, style="Muted.TLabel").pack(anchor="w", padx=14)
+        ttk.Label(self.window, textvariable=app.curve_scope_var, style="Muted.TLabel").pack(anchor="w", padx=14)
         self.gamma_var = tk.StringVar()
         self.window._owned_variables=[self.gamma_var]
         ttk.Label(self.window, textvariable=self.gamma_var, style="Muted.TLabel").pack(anchor="w", padx=14)
@@ -47,39 +50,74 @@ class CurvesEditor:
         self.canvas.bind("<BackSpace>", self.delete_point)
         for key, dx, dy in (("Left", -1, 0), ("Right", 1, 0), ("Up", 0, 1), ("Down", 0, -1)):
             self.canvas.bind(f"<{key}>", lambda event, x=dx, y=dy: self.nudge(x, y))
+        self.window.bind("<Control-z>", app.undo)
+        self.window.bind("<Control-Z>", app.undo)
+        self.target = None
+        self.recorded = False
         self.points = app.active_curve()
         self.selected = None
         self.dragging = False
         self.histogram = [0] * 256
         self.photo_key = None
+        self.worker = LatestPreview()
+        self.generation = 0
+        self.poll_job = None
+        self.window.bind('<Destroy>', self._destroyed, add=True)
         self.sync()
         localize_tree(self.window)
 
     def close(self):
+        self.dragging = False
         self.app._curves_editor = None
         self.window.destroy()
+
+    def _destroyed(self, event):
+        if event.widget is self.window:
+            self.worker.close()
+            if self.poll_job:
+                self.window.after_cancel(self.poll_job)
+
+    def _poll_histogram(self):
+        self.poll_job = None
+        try:
+            while True:
+                generation, values, error = self.worker.results.get_nowait()
+                if generation == self.generation:
+                    self.histogram = values if error is None else [0] * 256
+                    self.draw()
+                    return
+        except queue.Empty:
+            self.poll_job = self.window.after(25, self._poll_histogram)
 
     def sync(self):
         selected = 0 <= self.app.selected < len(self.app.photos)
         photo = self.app.photos[self.app.selected] if selected else None
+        target = (self.app.individual_curve_var.get(), photo.uid if photo else None)
+        if self.target != target:
+            self.dragging, self.selected = False, None
+            self.target = target
         active = self.app.active_color()
-        key = (photo.path, photo.source_page, active.vibrance, active.gamma, active.temperature, active.tint) if photo else None
+        before = replace(active, curve=IDENTITY, teal_orange='none')
+        key = (photo.path, photo.source_page, before) if photo else None
         if key != self.photo_key:
             self.dragging, self.selected = False, None
             self.photo_key = key
-            try:
-                if key:
-                    from .preview import load_preview_source
-                    small = ImageOps.contain(load_preview_source(photo), (512, 512))
-                    before_curve = correct_image(small, Correction(active.vibrance, active.gamma,
-                                                 temperature=active.temperature, tint=active.tint))
-                    self.histogram = before_curve.convert("L").histogram()
-                else:
-                    self.histogram = [0] * 256
-            except OSError:
-                self.histogram = [0] * 256
+            self.generation += 1
+            self.histogram = [0] * 256
+            source = replace(photo) if photo else None
+            def compute():
+                if source is None:
+                    return [0] * 256
+                from .preview import load_preview_source
+                small = ImageOps.contain(load_preview_source(source), (512, 512))
+                return correct_image(small, before).convert("L").histogram()
+            self.worker.submit(self.generation, compute)
+            if not self.poll_job:
+                self.poll_job = self.window.after(25, self._poll_histogram)
         if not self.dragging:
             self.points = self.app.active_curve()
+            if self.selected is not None and self.selected >= len(self.points):
+                self.selected = None
         gamma = active.gamma
         self.gamma_var.set(f"Gamma: {gamma:.2f}".replace(".", ",") if abs(gamma - 1) > .0001 else "")
         self.draw()
@@ -140,6 +178,7 @@ class CurvesEditor:
                 self.points = tuple(points)
             else:
                 self.selected = existing
+        self.recorded = False
         self.dragging = True
         self.motion(event)
 
@@ -175,6 +214,7 @@ class CurvesEditor:
         if self.selected is not None:
             x, y = self.points[self.selected]
             cx, cy = self.to_canvas(x + dx, y + dy)
+            self.recorded = False
             self.dragging = True
             self.motion(type("Point", (), {"x": cx, "y": cy})())
             self.release()

@@ -77,6 +77,39 @@ IDENTITY: Curve = ((0, 0), (255, 255))
 
 
 @lru_cache(maxsize=256)
+def tone_lut(exposure, blacks, shadows, whites, highlights):
+    """Monotone, identical RGB transfers; quantize only after the shoulder.
+
+    A higher power confines compression to the end of the range. Negative
+    light controls also accept over-range input from linear exposure.
+    """
+    gain = 2 ** exposure
+    result = []
+    for level in range(256):
+        s = level / 255
+        linear = (s / 12.92 if s <= .04045 else ((s + .055) / 1.055) ** 2.4) * gain
+        x = linear * 12.92 if linear <= .0031308 else 1.055 * linear ** (1 / 2.4) - .055
+        dark = max(0, 1 - x)
+        if blacks > 0:
+            x += .0013 * blacks * dark**6
+        elif blacks < 0:
+            x /= 1 - .04 * blacks * dark**14
+        # Fade the wider shadow adjustment out again near the black point.
+        shadow_weight = max(0, 1 - x)**3 * x**2 / (x**2 + .008)
+        if shadows > 0:
+            x *= 1 + .012 * shadows * shadow_weight
+        elif shadows < 0:
+            x /= 1 - .018 * shadows * shadow_weight
+        for amount, power in ((highlights, 3), (whites, 10)):
+            if amount < 0:
+                x /= (1 - .014 * amount * x**power) ** (1 / power)
+            elif amount > 0 and x < 1:
+                x += (1 - x) * .009 * amount * x**power
+        result.append(min(255, round(x * 255)))
+    return tuple(result)
+
+
+@lru_cache(maxsize=256)
 def _channel_gain_lut(strength: float) -> tuple[int, ...]:
     """Linear-sRGB lift: f(x)=x/(x+(1-x)*exp(-strength)).
 

@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from pathlib import Path
 from PIL import Image
-from .color_management import to_srgb
+from .color_management import to_srgb, DEFAULT_POLICY
 from .resources import RESOURCES
 
 TIFF_EXTENSIONS = {'.tif', '.tiff'}
@@ -26,7 +26,7 @@ def tiff_pages(path):
         return image.n_frames
 
 
-def tiff_image(path, index=0, long_edge=None):
+def tiff_image(path, index=0, long_edge=None, policy=DEFAULT_POLICY):
     with tiff_frame(path, index) as image:
         with RESOURCES.working(image.width*image.height*20):
             # Pillow applies TIFF Orientation while loading (including libtiff).
@@ -34,7 +34,7 @@ def tiff_image(path, index=0, long_edge=None):
             image.load()
             if image.mode in ('I', 'F'):
                 raise ValueError('Signed/32-bit/floating-point TIFF is unsupported')
-            result = to_srgb(image)
+            result = to_srgb(image,policy)
             if long_edge and max(result.size)>long_edge:
                 result.thumbnail((long_edge,long_edge), Image.Resampling.LANCZOS, reducing_gap=3)
             return result

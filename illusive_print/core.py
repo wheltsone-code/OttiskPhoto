@@ -17,12 +17,9 @@ import shutil
 from typing import Literal
 
 from PIL import Image, ImageDraw, ImageOps
-from reportlab.lib.utils import ImageReader
-from reportlab.pdfgen import canvas
-from reportlab.lib.units import mm
 
-from .color import Curve, IDENTITY, curve_lut, vibrance, temperature_tint, teal_orange
-from .color_management import to_srgb, srgb_bytes
+from .color import Curve, IDENTITY, curve_lut, vibrance, temperature_tint, teal_orange, tone_lut
+from .color_management import to_srgb, srgb_bytes, DEFAULT_POLICY
 from .metadata import APP_NAME, VERSION
 from .diagnostics import record
 from .image_cache import FULL_IMAGES, PREVIEW_IMAGES, image_memo
@@ -42,6 +39,10 @@ PRINT_SIZES = {
     "5 × 7″": (127.0, 177.8),
     "8 × 10″": (203.2, 254.0),
 }
+
+
+class InnerMarginError(ValueError):
+    pass
 
 
 class CutGeometryError(ValueError):
@@ -104,6 +105,8 @@ class Photo:
     flip_x: bool = False  # Axes of the oriented image, after auto/manual rotation.
     flip_y: bool = False
     tiff_page: int | None = None
+    profile_policy: tuple = DEFAULT_POLICY
+    profile_label: str = ""
 
     @property
     def source_page(self):
@@ -114,6 +117,9 @@ class Photo:
         return self.path.name + (f' · стр. {self.source_page + 1}' if self.source_page is not None else '')
 
     def __post_init__(self) -> None:
+        # Legacy callers can supply a complete correction without a separate curve.
+        if self.curve is None and self.correction and self.correction.curve != IDENTITY:
+            self.curve = self.correction.curve
         if type(self.copies) is not int or self.copies < 1:
             raise ValueError("Количество копий должно быть целым числом не меньше 1.")
 
@@ -156,8 +162,20 @@ class Correction:
     temperature: float = 0.0
     tint: float = 0.0
     teal_orange: str = "none"
+    exposure: float = 0.0
+    blacks: float = 0
+    shadows: float = 0
+    whites: float = 0
+    highlights: float = 0
+    tone_version: int = 2
+
+    @property
+    def tones(self):
+        return self.exposure, self.blacks, self.shadows, self.whites, self.highlights
 
     def __post_init__(self) -> None:
+        if not -3 <= self.exposure <= 3 or any(not -100 <= x <= 100 for x in self.tones[1:]):
+            raise ValueError("Экспозиция: −3…+3 EV, тон: −100…+100.")
         if not math.isfinite(self.vibrance) or not -1 <= self.vibrance <= 1:
             raise ValueError("Сочность должна быть от −100 до +100.")
         if not math.isfinite(self.gamma) or not .5 <= self.gamma <= 2:
@@ -217,6 +235,8 @@ class Layout:
     repeat_quantity: int | None = None
     booklet_page_size: tuple[float,float] | None = None
     booklet_copies: int = 1
+    inner_margin: float = 0
+    sheet_edges: EdgeInsets | None = None
     flip_edge: str = 'auto'
     paper_id: str | None = None
 
@@ -276,7 +296,9 @@ class Layout:
     @property
     def effective_margins(self) -> EdgeInsets:
         minimum = self.margin if self.margin is not None else 0.0
-        e=self.driver_margins or EdgeInsets(minimum, minimum, minimum, minimum)
+        e=self.sheet_edges or EdgeInsets(minimum, minimum, minimum, minimum)
+        if self.driver_margins:
+            e=EdgeInsets(*(max(a,b) for a,b in zip(e.values(),self.driver_margins.values())))
         if self.driver_margins and self.duplex:
             if self.mode=='booklet' and self.booklet_page_size and self.flip_edge=='auto':
                 # Both candidate spread rotations must use the same safe area.
@@ -298,8 +320,8 @@ class Layout:
             turned=(width,height)!=(self.print_width,self.print_height)
             left,top,right,bottom=self.bleed.values()
             if turned:left,top,right,bottom=bottom,left,top,right
-            cols = max(0, math.floor((usable_w + self.gap + 1e-8) / (width+left+right + self.gap)))
-            rows = max(0, math.floor((usable_h + self.gap + 1e-8) / (height+top+bottom + self.gap)))
+            cols = max(0, math.floor((usable_w + self.gap + .005) / (width+left+right + self.gap)))
+            rows = max(0, math.floor((usable_h + self.gap + .005) / (height+top+bottom + self.gap)))
             grid = (cols, rows, width, height)
             if grid not in candidates:
                 candidates.append(grid)
@@ -340,6 +362,8 @@ class Layout:
                 raise ValueError("Размеры должны быть от 1 до 2000 мм.")
         if any(not math.isfinite(v) or v < 0 for v in (self.margin, self.gap)):
             raise ValueError("Поля и промежуток должны быть неотрицательными.")
+        if self.sheet_edges and any(not math.isfinite(v) or v < 0 for v in self.sheet_edges.values()):
+            raise ValueError('Проверьте поля листа.')
         if self.driver_margins and any(not math.isfinite(v) or v < 0 for v in self.driver_margins.values()):
             raise ValueError("Некорректные непечатаемые поля принтера.")
         e=self.effective_margins
@@ -347,6 +371,10 @@ class Layout:
             raise ValueError('Поля занимают всю область листа.')
         if self.mode not in ("cells", "exact", "postcard", "booklet",'repeat'):
             raise ValueError("Неизвестная раскладка.")
+        if self.mode == "booklet":
+            width = self.booklet_page_size[0] if self.booklet_page_size else self.paper_width / 2 - e.left - e.right
+            if not 0 <= self.inner_margin < width:
+                raise InnerMarginError(f"Поле у корешка: от 0 до {width:g} мм (не включая).")
         if self.center_line not in ("none", "vertical", "horizontal") or self.fold_marks not in ("none", "ticks", "line") or self.fold_side not in ("front", "back", "both"):
             raise ValueError("Неизвестные метки листа.")
         if self.mode in ('postcard','booklet') and self.booklet_page_size is None and (self.paper_width <= self.paper_height or e.left+e.right>=self.paper_width/2):
@@ -454,7 +482,14 @@ class Layout:
         return bool(self.card and not math.isclose(self.card.width, self.card.height)
                     and math.isclose(self.exact_grid()[2], self.card.height))
 
-    def photo_area(self, cell: Rect) -> Rect:
+    def photo_area(self, cell: Rect, slot: int = 0) -> Rect:
+        if self.mode == "booklet" and self.inner_margin:
+            # Logical halves remain in reading order within each imposed pair.
+            from .production_geometry import spread_grid
+            delta = self.inner_margin if slot % 2 else 0
+            if self.booklet_page_size and spread_grid(self)[4]:
+                return Rect(cell.x, cell.y + delta, cell.width, cell.height - self.inner_margin)
+            return Rect(cell.x + delta, cell.y, cell.width - self.inner_margin, cell.height)
         if not self.card:
             return cell
         c = self.card
@@ -591,13 +626,13 @@ def validate_output(photos, layout):
             layout.cut_segments(len(page_items(photos, layout, page)))
 
 
-def photo_slot(photo: Photo, cell: Rect, layout: Layout) -> tuple[Photo, Rect, bool]:
+def photo_slot(photo: Photo, cell: Rect, layout: Layout, slot: int = 0) -> tuple[Photo, Rect, bool]:
     """Rotate the card AND the native-window crop, including its offset axes."""
-    area = layout.photo_area(cell)
+    area = layout.photo_area(cell, slot)
     if layout.mode=='booklet' and layout.booklet_page_size is not None:
         from .production_geometry import spread_grid
         if spread_grid(layout)[4]:
-            native=Rect(0,0,*layout.booklet_page_size)
+            native=Rect(0,0,area.height,area.width)
             info=source_size(photo);turns=rotation_turns((info.width_px,info.height_px),native,photo,layout.autorotate)
             return replace(photo,rotation=(turns+1)%4,offset_x=-photo.offset_y,offset_y=photo.offset_x,flip_x=photo.flip_y,flip_y=photo.flip_x),area,False
     if not layout.card:
@@ -719,7 +754,7 @@ def page_labels(photos,layout,page):
 @lru_cache(maxsize=1)
 def blank_item():
     from .metadata import ASSETS
-    return (-1,Photo(ASSETS / "blank-panel.png", mode="fit", correction=Correction(), uid="blank"))
+    return (-1,Photo(ASSETS / "blank-panel.png", mode="fit", correction=Correction(), curve=IDENTITY, uid="blank"))
 
 
 def page_photos(photos: list[Photo], layout: Layout, page: int) -> list[Photo]:
@@ -734,20 +769,20 @@ def _source_key(path: Path) -> tuple[str, int, int]:
 
 
 @image_memo(FULL_IMAGES,'source')
-def _read_source(path: str, modified: int, length: int, tiff_page=None) -> Image.Image:
+def _read_source(path: str, modified: int, length: int, tiff_page=None, policy=DEFAULT_POLICY) -> Image.Image:
     if Path(path).suffix.lower() in ('.tif','.tiff'):
         from .tiff_sources import tiff_image
-        return tiff_image(path,tiff_page or 0)
+        return tiff_image(path,tiff_page or 0,policy=policy)
     if Path(path).suffix.lower() == '.psd':
         from .document_sources import psd_composite
-        return psd_composite(path)
+        return psd_composite(path,policy)
     if Path(path).suffix.lower() in ('.heic','.heif'):
         from pillow_heif import register_heif_opener
         register_heif_opener()
     with Image.open(path) as opened:
         with RESOURCES.working(opened.width*opened.height*20):
             upright = ImageOps.exif_transpose(opened)
-            return to_srgb(upright)
+            return to_srgb(upright,policy)
 
 
 def load_source(path: Path) -> Image.Image:
@@ -756,8 +791,8 @@ def load_source(path: Path) -> Image.Image:
     if photo.pdf_page is not None or photo.path.suffix.lower() == '.pdf':
         from .document_sources import pdf_render
         return pdf_render(photo.path, photo.pdf_page or 0)
-    if photo.tiff_page is not None:
-        return _read_source(*_source_key(photo.path),photo.tiff_page)
+    if photo.tiff_page is not None or photo.profile_policy != DEFAULT_POLICY:
+        return _read_source(*_source_key(photo.path),photo.tiff_page,photo.profile_policy)
     return _read_source(*_source_key(photo.path))
 
 
@@ -838,6 +873,12 @@ def _source_size(path: str, modified: int, length: int, tiff_page=None) -> Sourc
 
 def correct_image(image: Image.Image, correction: Correction) -> Image.Image:
     # Identical sRGB pipeline in preview, PDF and printing.
+    if any(correction.tones):
+        if correction.tone_version == 1:
+            image = image.point(tone_lut(*correction.tones) * 3)
+        else:
+            from .local_tone import apply_tones
+            image = apply_tones(image, *correction.tones)
     result = temperature_tint(image, correction.temperature, correction.tint)
     result = vibrance(result, correction.vibrance)
     if correction.gamma != 1.0 or correction.curve != IDENTITY:
@@ -848,8 +889,8 @@ def correct_image(image: Image.Image, correction: Correction) -> Image.Image:
 
 
 @image_memo(FULL_IMAGES,'corrected')
-def _corrected_source(path: str, modified: int, length: int, correction: Correction, turns: int, flip_x=False, flip_y=False, tiff_page=None) -> Image.Image:
-    source = (_read_source(path,modified,length,tiff_page) if tiff_page is not None else _read_source(path,modified,length))
+def _corrected_source(path: str, modified: int, length: int, correction: Correction, turns: int, flip_x=False, flip_y=False, tiff_page=None, policy=DEFAULT_POLICY) -> Image.Image:
+    source = _read_source(path,modified,length,tiff_page,policy)
     with RESOURCES.working(source.width*source.height*16):
         result = correct_image(source, correction)
     if turns:
@@ -872,9 +913,9 @@ def rotation_turns(image_size: tuple[int, int], cell: Rect, photo: Photo, autoro
 
 
 def effective_correction(photo: Photo, correction: Correction) -> Correction:
-    if photo.correction is not None:
-        return photo.correction
-    return replace(correction, curve=photo.curve) if photo.curve is not None else correction
+    base = photo.correction or correction
+    curve = photo.curve if photo.curve is not None else correction.curve
+    return base if base.curve == curve else replace(base, curve=curve)
 
 
 def photo_image(photo: Photo, correction: Correction, cell: Rect, autorotate: bool = True,
@@ -890,12 +931,12 @@ def photo_image(photo: Photo, correction: Correction, cell: Rect, autorotate: bo
         return reflected(source,photo.flip_x,photo.flip_y)
     info = source_size(photo)
     correction = effective_correction(photo, correction) if apply_correction else Correction()
-    return _corrected_source(*_source_key(photo.path), correction, rotation_turns((info.width_px,info.height_px), cell, photo, autorotate),photo.flip_x,photo.flip_y,photo.tiff_page)
+    return _corrected_source(*_source_key(photo.path), correction, rotation_turns((info.width_px,info.height_px), cell, photo, autorotate),photo.flip_x,photo.flip_y,photo.tiff_page,photo.profile_policy)
 
 
 @image_memo(PREVIEW_IMAGES,'legacy-preview-source')
-def _preview_source(path: str, modified: int, length: int, turns: int, width: int, height: int, tiff_page=None) -> Image.Image:
-    source = (_read_source(path,modified,length,tiff_page) if tiff_page is not None else _read_source(path,modified,length))
+def _preview_source(path: str, modified: int, length: int, turns: int, width: int, height: int, tiff_page=None, policy=DEFAULT_POLICY) -> Image.Image:
+    source = _read_source(path,modified,length,tiff_page,policy)
     # Resize before rotating: dragging a curve never recolours a full original.
     size = (height, width) if turns % 2 else (width, height)
     source = source.resize(size, Image.Resampling.LANCZOS) if size != source.size else source
@@ -905,8 +946,8 @@ def _preview_source(path: str, modified: int, length: int, turns: int, width: in
 
 @image_memo(PREVIEW_IMAGES,'legacy-preview-corrected')
 def _preview_corrected(path: str, modified: int, length: int, turns: int, width: int, height: int,
-                       correction: Correction, tiff_page=None) -> Image.Image:
-    return correct_image(_preview_source(path, modified, length, turns, width, height,tiff_page), correction)
+                       correction: Correction, tiff_page=None, policy=DEFAULT_POLICY) -> Image.Image:
+    return correct_image(_preview_source(path, modified, length, turns, width, height,tiff_page,policy), correction)
 
 
 def image_rect(image_size: tuple[int, int], cell: Rect, photo: Photo) -> Rect:
@@ -934,8 +975,8 @@ def render_page(
     cells = layout.cells(limit=len(items))
     pw, ph = layout.page_size
     output = Image.new("RGB", (max(1, round(pw * pixels_per_mm)), max(1, round(ph * pixels_per_mm))), "white")
-    for photo, cell in zip(items, cells):
-        photo, cell, autorotate = photo_slot(photo, cell, layout)
+    for slot, (photo, cell) in enumerate(zip(items, cells)):
+        photo, cell, autorotate = photo_slot(photo, cell, layout, slot)
         if not fast or photo.pdf_page is not None:
             x0, y0 = round(cell.x * pixels_per_mm), round(cell.y * pixels_per_mm)
             x1, y1 = round((cell.x + cell.width) * pixels_per_mm), round((cell.y + cell.height) * pixels_per_mm)
@@ -952,7 +993,7 @@ def render_page(
             width = max(1, min(oriented_size[0], math.ceil(placed.width * pixels_per_mm)))
             height = max(1, min(oriented_size[1], math.ceil(placed.height * pixels_per_mm)))
             chosen = effective_correction(photo, correction) if apply_correction else Correction()
-            source = reflected(_preview_corrected(*_source_key(photo.path), turns, width, height, chosen,photo.tiff_page),photo.flip_x,photo.flip_y)
+            source = reflected(_preview_corrected(*_source_key(photo.path), turns, width, height, chosen,photo.tiff_page,photo.profile_policy),photo.flip_x,photo.flip_y)
         else:
             source = photo_image(photo, correction, cell, autorotate, apply_correction)
         if not fast:
@@ -1098,6 +1139,9 @@ def export_pdf(destination: Path, photos: list[Photo], layout: Layout, correctio
     Write atomically so errors cannot leave a truncated PDF at the target path.
     Cut lines/marks are vector paths; preview selection is never exported.
     """
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.units import mm
     from .job_sources import check_output_cancelled, OutputCancelled
     check_output_cancelled(cancel)
     validate_output(photos, layout)
@@ -1122,8 +1166,8 @@ def export_pdf(destination: Path, photos: list[Photo], layout: Layout, correctio
             from .production_geometry import placements
             return [(p.photo,p.trim,p.paint,p.autorotate,p) for p in placements(photos,layout,page)]
         result=[]
-        for photo,cell in zip(items,layout.cells(limit=len(items))):
-            p,area,auto=photo_slot(photo,cell,layout)
+        for slot,(photo,cell) in enumerate(zip(items,layout.cells(limit=len(items)))):
+            p,area,auto=photo_slot(photo,cell,layout,slot)
             result.append((p,area,area,auto,None))
         return result
     def vector_jobs():

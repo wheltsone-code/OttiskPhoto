@@ -343,6 +343,19 @@ class WindowsPrinter:
     def profile_mode(self, settings):
         return f"media={settings.MediaType};quality={settings.PrintQuality};y={settings.YResolution};color={settings.Color}"
 
+    def _is_printfab(self, name):
+        """Identify the driver, not the user-editable printer queue name."""
+        try:
+            handle = self._open(name)
+            try:
+                driver = self.api.GetPrinter(handle, 2).get('pDriverName', '') or ''
+            finally:
+                self.api.ClosePrinter(handle)
+            return 'printfab' in driver.casefold()
+        except Exception as error:
+            record('printer.driver_lookup.error', printer=name, error=repr(error))
+            return False
+
     def submit(self, name, settings, paths, layout, app_managed, title, before_start=None, allow_driver_settings=False):
         from PIL import Image, ImageWin
         dm = clone_devmode(settings)
@@ -360,13 +373,26 @@ class WindowsPrinter:
             # Driver-managed sRGB needs ICM_ON. ICM_OFF overrides the enabled
             # DEVMODE/DC state and can disable the driver's ICC matching.
             # App-managed pixels have already received their output transform.
-            icm_mode = 4 if app_managed else 2  # DONE_OUTSIDEDC / ON
+            # PrintFab performs its own driver colour conversion. Enabling WCS
+            # here both requires a Windows printer profile and can add a second
+            # conversion. Its source colour space must be configured as sRGB.
+            is_printfab = self._is_printfab(name)
+            icm_mode = 4 if app_managed else 1 if is_printfab else 2
             def set_color_mode():
+                nonlocal icm_mode
                 if not gdi.SetICMMode(dc.GetHandleOutput(), icm_mode):
+                    # Some PrintFab DCs do not implement DONE_OUTSIDEDC. OFF
+                    # still explicitly disables Windows colour matching; the
+                    # vendor driver's own colour processing must be disabled
+                    # separately by the operator for application-managed jobs.
+                    if is_printfab and app_managed and icm_mode == 4 and gdi.SetICMMode(dc.GetHandleOutput(), 1):
+                        icm_mode = 1
+                        return
                     raise OSError('Windows не разрешила задать режим управления цветом.')
             set_color_mode()  # Validate before creating any spool job.
             record('printer.color', printer=name, owner='application' if app_managed else 'driver',
-                   icm_mode=icm_mode, icm_method=dm.ICMMethod, input_space='device RGB' if app_managed else 'sRGB')
+                   icm_mode=icm_mode, icm_method=dm.ICMMethod, input_space='device RGB' if app_managed else 'sRGB',
+                   printfab_driver=is_printfab)
             try:paper = self.inspect_dc(dc,dm)
             except ValueError:
                 if not allow_driver_settings or layout.driver_margins:raise

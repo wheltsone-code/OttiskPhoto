@@ -40,11 +40,12 @@ class MarginGeometryTests(unittest.TestCase):
     def test_asymmetric_area_and_exact_dimensions(self):
         e=EdgeInsets(3,4,7,9)
         layout=Layout(paper_width=100,paper_height=150,driver_margins=e,margin=20,per_sheet=1)
-        self.assertEqual(layout.cells()[0].__dict__,dict(x=3,y=4,width=90,height=137))
+        self.assertEqual(layout.cells()[0].__dict__,dict(x=20,y=20,width=60,height=110))
         exact=replace(layout,mode='exact',print_width=40,print_height=50)
         self.assertTrue(all(sorted((r.width,r.height))==[40,50] for r in exact.cells()))
         self.assertEqual(replace(layout,driver_margins=None).effective_margins,EdgeInsets(20,20,20,20))
-        self.assertEqual(replace(layout,driver_margins=EdgeInsets()).cells()[0].width,100)
+        self.assertEqual(replace(layout,driver_margins=EdgeInsets()).cells()[0].width,60)
+        self.assertEqual(replace(layout,margin=5).effective_margins,EdgeInsets(5,5,7,9))
         with self.assertRaises(ValueError):replace(exact,print_width=100,print_height=150).validate()
 
     def test_duplex_intersection_preserves_registration(self):
@@ -261,9 +262,16 @@ class MarginUITests(unittest.TestCase):
         app.new_project();self.assertFalse(app.printer_margins_var.get())
 
     def test_async_query_keeps_tk_available_and_cancel_is_safe(self):
+        import threading
         from tests.test_beta import FakePrinter
         from illusive_print.print_dialog import PrintDialog
+        ui_thread = threading.get_ident()
+        discovery_threads = []
         class SlowBackend(FakePrinter,WindowsPrinter):
+            def printers(inner):
+                discovery_threads.append(threading.get_ident())
+                return super().printers()
+
             def configure(inner,name,layout):
                 time.sleep(.15)
                 result=super().configure(name,layout)
@@ -274,6 +282,8 @@ class MarginUITests(unittest.TestCase):
         deadline=time.monotonic()+5
         while dialog.paper is None and time.monotonic()<deadline:self.root.update();time.sleep(.005)
         self.assertTrue(tick);self.assertIsNotNone(dialog.paper)
+        self.assertEqual(len(discovery_threads), 1)
+        self.assertNotEqual(discovery_threads[0], ui_thread)
         dialog.close()
         self.assertFalse(self.app.printer_margins_var.get())
 

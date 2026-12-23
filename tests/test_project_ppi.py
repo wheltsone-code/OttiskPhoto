@@ -122,8 +122,8 @@ class ProjectPpiTests(unittest.TestCase):
         self.assertTrue(any(op == b'S' for _, op in ContentStream(page.get_contents(), page.pdf).operations))
         a.language_var.set('English')
         self.root.update()
-        self.assertTrue(any('Cut marks' in a.trim_section.header.itemcget(i, 'text')
-                            for i in a.trim_section.header.find_all() if a.trim_section.header.type(i) == 'text'))
+        self.assertEqual(a.tab_labels[3][0].cget('text'),'Marks')
+        self.assertTrue(a.tab_labels[3][2].winfo_ismapped())
 
     def test_manual_size_before_import_survives_import_and_mode_switch(self):
         a = self.app

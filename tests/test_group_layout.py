@@ -166,7 +166,7 @@ class GroupControlsTests(unittest.TestCase):
         self.assertEqual(len(app.preview_canvas.find_withtag("empty_cell")), 2)
         self.assertEqual(len(app.preview_canvas.find_withtag("selected_instance")), 1)
         self.assertEqual(len(app.preview_canvas.find_withtag("selected_copy")), 2)
-        self.assertEqual(app.preview_canvas.itemcget(app.preview_canvas.find_withtag("selected_instance")[0], "width"), "3.0")
+        self.assertEqual(app.preview_canvas.itemcget(app.preview_canvas.find_withtag("selected_instance")[0], "width"), "2.0")
         self.assertTrue(all(app.preview_canvas.itemcget(i, "dash") for i in app.preview_canvas.find_withtag("empty_cell")))
         app.mode_var.set("Задать размер фото")
         app.print_var.set('100 × 150 мм')

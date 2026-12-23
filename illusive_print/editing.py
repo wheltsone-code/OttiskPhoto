@@ -9,9 +9,16 @@ from .core import Correction, Rect, effective_correction, image_rect, load_sourc
 from .production_geometry import page_cells,spread_grid
 
 
+TONES = {'exposure': 'Экспозиция', 'highlights': 'Светлые участки', 'shadows': 'Тени',
+         'whites': 'Белые', 'blacks': 'Чёрные'}
+
+
 class EditingMixin:
     def init_editing(self):
         self.global_curve = IDENTITY
+        self.individual_curve_var = tk.BooleanVar(value=False)
+        self.curve_scope_var = tk.StringVar()
+        self.curve_status_var = tk.StringVar()
         self._curves_editor = None
         self._undo_stack = []
         self._drag = None
@@ -20,6 +27,11 @@ class EditingMixin:
         self._custom_ratio = 1.0
         self._color_syncing = False
         self._color_selection = None
+        self.tone_vars = {}
+        for key in TONES:
+            variable = tk.StringVar(value="0")
+            setattr(self, key + "_var", variable)
+            self.tone_vars[key] = variable
         self.root.bind("<Control-z>", self.undo)
         self.root.bind("<Control-Z>", self.undo)
         self.root.bind("<Control-KeyPress>", self.control_key)
@@ -44,14 +56,17 @@ class EditingMixin:
         self.print_w_var.trace_add("write", lambda *_: self.dimension_changed("width"))
         self.print_h_var.trace_add("write", lambda *_: self.dimension_changed("height"))
         for variable,parameter in ((self.gamma_var,'gamma'),(self.saturation_var,'vibrance'),
-                                   (self.temperature_var,'temperature'),(self.tint_var,'tint')):
+                                   (self.temperature_var,'temperature'),(self.tint_var,'tint'),
+                                   *((var, key) for key, var in self.tone_vars.items())):
             variable.trace_add('write',lambda *_, parameter=parameter:self.live_color_preview(parameter=parameter))
 
     def editing_photos(self):
         return [self.photos[i] for i in sorted(self.selected_rows) if 0<=i<len(self.photos)]
 
     def individual_editing(self):
-        return any(p.correction is not None or p.curve is not None for p in self.editing_photos())
+        if self.scope_override is not None:
+            return self.scope_override and bool(self.editing_photos())
+        return any(p.correction is not None for p in self.editing_photos())
 
     def frame_snapshot(self, photos=None):
         return [(photo, photo.mode, photo.offset_x, photo.offset_y, photo.rotation, photo.zoom, photo.flip_x, photo.flip_y)
@@ -68,7 +83,12 @@ class EditingMixin:
         if self._drag:
             self.end_drag()
         if self._undo_stack:
-            for photo, mode, x, y, rotation, zoom, fx, fy in self._undo_stack.pop():
+            step = self._undo_stack.pop()
+            if isinstance(step, dict):
+                self._write_curve(step['uid'], step['curve'])
+                self.refresh()
+                return "break"
+            for photo, mode, x, y, rotation, zoom, fx, fy in step:
                 if any(photo is current for current in self.photos):
                     photo.mode, photo.offset_x, photo.offset_y, photo.rotation, photo.zoom = mode, x, y, rotation, zoom
                     photo.flip_x, photo.flip_y = fx, fy
@@ -96,7 +116,7 @@ class EditingMixin:
             self._selected_instance = (self.page, slot)
             self.select_photo(index, keep_page=True,preserve_selection=index in self.selected_rows)
             original = photo
-            photo, cell, autorotate = photo_slot(photo, cell, self.layout)
+            photo, cell, autorotate = photo_slot(photo, cell, self.layout, slot)
             info = source_size(photo)
             size = (info.width_px,info.height_px)
             if rotation_turns(size, cell, photo, autorotate) % 2:
@@ -227,7 +247,7 @@ class EditingMixin:
 
     @staticmethod
     def size_text(value):
-        return f"{value:.4f}".rstrip("0").rstrip(".").replace(".", ",")
+        return f"{value:.12g}".replace(".", ",")
 
     def original_size(self):
         if not 0 <= self.selected < len(self.photos):
@@ -277,24 +297,41 @@ class EditingMixin:
 
     def active_color(self):
         global_color = replace(self.correction, curve=self.global_curve)
+        if self.scope_override is False:
+            return global_color
         if 0 <= self.selected < len(self.photos):
             return effective_correction(self.photos[self.selected], global_color)
         return global_color
 
-    def active_curve(self):
-        return self.active_color().curve
+    def curve_photo(self):
+        return self.photos[self.selected] if 0 <= self.selected < len(self.photos) else None
 
-    def _migrate_legacy_colors(self):
-        for photo in self.photos:
-            if photo.correction is None and photo.curve is not None:
-                photo.correction = replace(self.correction, curve=photo.curve)
+    def active_curve(self):
+        return self.active_color().curve if self.individual_curve_var.get() else self.global_curve
+
+    def sync_curve_controls(self):
+        photo = self.curve_photo()
+        if photo is None and self.individual_curve_var.get():
+            if self._curves_editor:
+                self._curves_editor.close()
+            self.individual_curve_var.set(False)
+        own = self.individual_curve_var.get()
+        self._state(self.photo_curve_button, photo is not None)
+        for button, chosen in ((self.all_curve_button, not own), (self.photo_curve_button, own)):
+            button.configure(style="Chosen.TButton" if chosen else "TButton")
+        self.curve_scope_var.set("Для выбранного фото" if own else "Для всех фото")
+        self.curve_status_var.set(("Действует своя кривая" if photo.curve is not None else
+                                   "Действует общая кривая") if photo else "Для всех фото")
 
     def sync_color_controls(self, force=False):
         self.correction = replace(self.correction, curve=self.global_curve)
-        self._migrate_legacy_colors()
+        self.sync_curve_controls()
         photo = self.photos[self.selected] if 0 <= self.selected < len(self.photos) else None
         individual = self.individual_editing()
         self.individual_color_var.set(individual)
+        for i,button in enumerate(self.scope_buttons):
+            button.configure(style="Chosen.TButton" if i==individual else "TButton")
+        self._state(self.scope_buttons[1],photo is not None)
         self.individual_color_check.configure(state="normal" if photo else "disabled")
         self.color_scope_var.set(('Для выбранных фото' if len(self.editing_photos())>1 else 'Для выбранного фото') if individual else 'Для всех фото')
         key = (id(photo) if photo else None, individual,tuple(id(p) for p in self.editing_photos()))
@@ -305,6 +342,8 @@ class EditingMixin:
                 self.temperature_var.set(self.size_text(chosen.temperature * 100))
                 self.tint_var.set(self.size_text(chosen.tint * 100))
                 self.saturation_var.set(chosen.vibrance * 100)
+                for tone, variable in self.tone_vars.items():
+                    variable.set(self.size_text(getattr(chosen, tone)))
                 self.gamma_var.set(f"{chosen.gamma:.2f}".replace(".", ","))
             finally:
                 self._color_syncing = False
@@ -317,7 +356,7 @@ class EditingMixin:
     def update_mixed_color(self):
         group = self.editing_photos()
         colors = [effective_correction(p,replace(self.correction,curve=self.global_curve)) for p in group]
-        names = [label for attribute,label in (('temperature','Температура'),('tint','Оттенок'),('vibrance','Сочность'),
+        names = [label for attribute,label in (*TONES.items(), ('temperature','Температура'),('tint','Оттенок'),('vibrance','Сочность'),
                                                ('gamma','Gamma'),('curve','Кривая RGB'))
                  if len({getattr(c,attribute) for c in colors})>1]
         self.mixed_color_var.set('Разные значения: '+', '.join(names) if names else '')
@@ -329,49 +368,76 @@ class EditingMixin:
     def apply_color_changes(self,changes):
         if self.individual_editing():
             for photo in self.editing_photos():
-                photo.correction = replace(effective_correction(photo,self.correction),**changes)
-                photo.curve = photo.correction.curve
+                photo.correction = replace(photo.correction or self.correction, curve=photo.curve or IDENTITY, **changes)
         else:
             self.correction = replace(self.correction,**changes)
             self.global_curve = self.correction.curve
 
     def set_individual_color(self, enabled):
+        self.scope_override = None
         if not 0 <= self.selected < len(self.photos):
             self.individual_color_var.set(False)
             return
         for photo in self.editing_photos():
             if enabled and photo.correction is None:
-                photo.correction = replace(self.correction, curve=photo.curve if photo.curve is not None else self.global_curve)
-                photo.curve = photo.correction.curve
+                photo.correction = replace(self.correction, curve=photo.curve or IDENTITY)
             elif not enabled:
                 photo.correction = None
-                photo.curve = None
         self.sync_color_controls(force=True)
         self.update_curve_badges()
         self.refresh()
 
     def set_individual_curve(self, enabled):
-        # Compatibility with existing callers; there is only one UI switch.
-        self.set_individual_color(enabled)
+        self.individual_curve_var.set(bool(enabled and self.curve_photo()))
+        self.sync_curve_controls()
+        if self._curves_editor:
+            self._curves_editor.sync()
+
+    def _write_curve(self, uid, points):
+        if uid is None:
+            self.global_curve = points
+            self.correction = replace(self.correction, curve=points)
+        else:
+            photo = next((p for p in self.photos if p.uid == uid), None)
+            if photo is None:
+                return
+            photo.curve = points
+            if photo.correction is not None:
+                photo.correction = replace(photo.correction, curve=points or IDENTITY)
+        self.update_curve_badges()
+        self.sync_curve_controls()
 
     def set_curve(self, points, final=False):
-        points = tuple((int(x), int(y)) for x, y in points)
-        curve_lut(points)
-        self._migrate_legacy_colors()
-        self.apply_color_changes({'curve':points})
-        self.update_mixed_color()
-        self.update_curve_badges()
+        photo = self.curve_photo() if self.individual_curve_var.get() else None
+        if self.individual_curve_var.get() and photo is None:
+            return
+        if points is not None:
+            points = tuple((int(x), int(y)) for x, y in points)
+            curve_lut(points)
+        previous = photo.curve if photo else self.global_curve
+        uid = photo.uid if photo else None
+        editor = self._curves_editor
+        # Picking an existing graph point without moving it is not an edit.
+        if photo and previous is None and points == self.global_curve:
+            return
+        if points != previous:
+            if not editor or not editor.dragging or not editor.recorded:
+                self._undo_stack.append(dict(uid=uid, curve=previous))
+                self._undo_stack = self._undo_stack[-100:]
+                if editor and editor.dragging:
+                    editor.recorded = True
+            self._write_curve(uid, points)
         if final:
             self.refresh()
         else:
             self.live_color_preview()
 
     def reset_curve(self):
-        self.set_curve(IDENTITY, final=True)
+        self.set_curve(None if self.individual_curve_var.get() else IDENTITY, final=True)
 
     def update_curve_badges(self):
         for index, badge in enumerate(self.curve_badges):
-            own = self.photos[index].correction is not None or self.photos[index].curve is not None
+            own = self.photos[index].curve is not None
             badge.configure(text="Своя кривая" if own else "")
             if own:
                 badge.grid()
@@ -381,22 +447,31 @@ class EditingMixin:
     def read_color_controls(self):
         return Correction(round(float(self.saturation_var.get())) / 100,
                           self._number(self.gamma_var), self.active_curve(),
-                          self._number(self.temperature_var) / 100, self._number(self.tint_var) / 100, self.active_color().teal_orange)
+                          self._number(self.temperature_var) / 100, self._number(self.tint_var) / 100, self.active_color().teal_orange,
+                          **{k: self._number(v) for k, v in self.tone_vars.items()})
 
     def _update_color_labels(self):
+        for key, label in getattr(self, 'tone_labels', {}).items():
+            value = self._number(self.tone_vars[key])
+            if key == 'exposure':
+                text = (f'{value:+.1f}' if value else '0.0') + ' EV'
+                if self.language_var.get() != 'English':
+                    text = text.replace('.', ',')
+            else:
+                text = f'{value:+.0f}' if value else '0'
+            label.display(text)
         number = round(float(self.saturation_var.get()))
-        self.saturation_label.configure(text=f"{number:+d}" if number else "0")
+        self.saturation_label.display(f"{number:+d}" if number else "0")
         self.gamma_label_var.set(f"{self.active_color().gamma:.2f}".replace(".", ","))
 
     def live_color_preview(self, *_args, parameter=None):
         if not hasattr(self, "preview_canvas") or self._closing or self._color_syncing:
             return
         try:
-            self._migrate_legacy_colors()
             if parameter:
-                variable = {'temperature':self.temperature_var,'tint':self.tint_var,
+                variable = {**self.tone_vars, 'temperature':self.temperature_var,'tint':self.tint_var,
                             'gamma':self.gamma_var,'vibrance':self.saturation_var}[parameter]
-                value = self._number(variable) / (1 if parameter=='gamma' else 100)
+                value = self._number(variable) / (1 if parameter=='gamma' or parameter in TONES else 100)
                 self.apply_color_changes({parameter:value})
             self._update_color_labels()
             self.update_mixed_color()
@@ -426,12 +501,14 @@ class EditingMixin:
         self.refresh()
 
     def reset_color(self):
-        self.apply_color_changes({'temperature':0,'tint':0,'vibrance':0,'gamma':1,'teal_orange':'none'})
+        self.apply_color_changes({**dict.fromkeys(TONES, 0), 'tone_version':2, 'temperature':0,'tint':0,'vibrance':0,'gamma':1,'teal_orange':'none'})
         self._color_syncing = True
         try:
             self.temperature_var.set("0")
             self.tint_var.set("0")
             self.saturation_var.set(0)
+            for variable in self.tone_vars.values():
+                variable.set("0")
             self.gamma_var.set("1,00")
         finally:
             self._color_syncing = False

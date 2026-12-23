@@ -20,7 +20,7 @@ from .core import (
     export_pdf, first_print_index, load_source, page_count, page_items,
     booklet_pages, spread_positions, page_labels, print_count, render_page, set_all_modes, effective_ppi, CARD_TEMPLATES, CardTemplate, photo_slot, validate_output, PDFReplaceError,
 )
-from .editing import EditingMixin
+from .editing import EditingMixin, TONES
 from .production_ui import ProductionMixin
 from .production_geometry import page_cells,fold_guides
 from .duplex_ui import FoldingMixin
@@ -35,12 +35,17 @@ from .metadata import APP_NAME, VERSION, set_icon, ASSETS
 
 
 PINK = "#FD3977"
-BG = "#faf8fa"
-INK = "#20232b"
-MUTED = "#737782"
+BG = "#ffffff"
+INK = "#181A21"
+MUTED = "#687080"
 
 
-class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingMixin, EditingMixin):
+from .inspector import Inspector
+from .color_management import for_display
+from .widgets import SliderValue, physical_text
+
+
+class IllusivePrintApp(Inspector, WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMixin, AsyncPreviewMixin, FoldingMixin, EditingMixin):
     def __init__(self, root: tk.Tk) -> None:
         from .tk_lifetime import collect_closed_roots,retain_root
         collect_closed_roots();retain_root(root)
@@ -92,6 +97,8 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         self._style()
         self._variables()
         self.init_editing()
+        from .input_profiles import load_policy
+        self.input_policy = load_policy()
         self._build()
         self.unit_fields = [*self.paper_entries, *self.print_entries, *self.card_custom_entries,
                             self.margin_entry, self.gap_entry, self.trim_entry,*self.production_fields]
@@ -103,7 +110,7 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         self.units_combo.format_value = lambda key: ({"mm": "mm", "in": "in"} if self.language_var.get() == "English"
                                                     else {"mm": "мм", "in": "дюймы"})[key]
         self.units_combo._literal_text = True
-        ToolTip(self.paper_combo, lambda: self.format_preset(self.paper_var.get(), PAPERS))
+        ToolTip(self.paper_combo, lambda: self.production_paper_caption(self.paper_var.get()))
         ToolTip(self.print_combo, lambda: self.format_preset(self.print_var.get(), PRINT_SIZES))
         self._bind_settings()
         self.bind_editing()
@@ -127,7 +134,7 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         style.configure("TFrame", background=BG)
         style.configure("TLabel", background=BG)
         style.configure("Muted.TLabel", foreground=MUTED, font=("Segoe UI", 9))
-        style.configure("Heading.TLabel", font=("Segoe UI", 11, "bold"), foreground="#9b2454")
+        style.configure("Heading.TLabel", font=("Segoe UI", 11, "bold"), foreground="#181A21")
         style.configure("TButton", padding=(10, 6), background="#ffffff", bordercolor="#d6d2d8")
         style.map("TButton", background=[("active", "#f3edf1")])
         style.configure("Accent.TButton", background=PINK, foreground="white", font=("Segoe UI", 10, "bold"))
@@ -139,7 +146,8 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         style.configure("TLabelframe.Label", background=BG, font=("Segoe UI", 10, "bold"))
         style.configure("TCombobox", padding=3)
         style.configure("Slim.Vertical.TScrollbar", width=6, arrowsize=6)
-        style.configure("TEntry", padding=3)
+        style.configure("TEntry", padding=3,bordercolor="#DFE3EA",lightcolor="white",darkcolor="white")
+        style.configure("TSpinbox",bordercolor="#DFE3EA",lightcolor="white",darkcolor="white",arrowsize=12)
         style.configure("Horizontal.TScale", background=BG, troughcolor="#ddd5dd")
 
     def display_text(self, text):
@@ -162,12 +170,13 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         return self.display_text(f"{name}{w:g} × {h:g} мм")
 
     def presentation_changed(self, *_):
+        self._update_color_labels()
         # Changing presentation never writes a rounded display back to the model.
         for field in self.unit_fields:
             field.update_unit_display()
         self.language_flag.configure(image=self.language_icons['en' if self.language_var.get() == 'English' else 'ru'])
         if self.selected < 0:
-            self.selected_var.set(self.display_text("Выберите снимок слева или на листе"))
+            self.selected_var.set(self.display_text("Выберите фотографию на листе или в списке файлов"))
         localize_tree(self.root)
         if hasattr(self,'projects'):
             self.render_project_tabs()
@@ -307,10 +316,14 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         self._switching_mode = False
 
     def _build(self) -> None:
-        header = ttk.Frame(self.root, padding=(20, 12))
+        header = self.top_bar = ttk.Frame(self.root, padding=(12, 4))
         header.grid(row=0, column=0, sticky="ew")
-        ttk.Label(header, text=APP_NAME, font=("Segoe UI", 20, "bold")).pack(side="left")
+        self.brand = ImageTk.PhotoImage(Image.open(ASSETS/"logo.png").resize((32,32),Image.Resampling.LANCZOS))
+        ttk.Label(header,image=self.brand).pack(side="left",padx=(0,8))
+        ttk.Label(header, text=APP_NAME, font=("Segoe UI", 14, "bold")).pack(side="left")
         ttk.Label(header, text=VERSION, style="Muted.TLabel").pack(side="left", padx=12)
+        CapsuleButton(header,text="Настройки",height=30,command=self.open_preferences).pack(side="right")
+        header = self.global_controls = ttk.Frame(self.root)
         self.units_combo = RoundedCombo(header, self.unit_var, ("mm", "in"), width=8, height=28)
         self.units_combo.pack(side="right")
         language = ttk.Frame(header)
@@ -337,15 +350,15 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         self._build_library(main)
         self._build_preview(main)
         self._build_settings(main)
-        footer = ttk.Frame(self.root, padding=(18, 10))
+        footer = ttk.Frame(self.root, padding=(16, 6))
         footer.grid(row=2, column=0, sticky="ew")
         footer.columnconfigure(0, weight=1)
         ttk.Label(footer, textvariable=self.counter_var, font=("Segoe UI", 11, "bold")).grid(row=0, column=0, sticky="w")
         ttk.Label(footer, textvariable=self.status_var, style="Muted.TLabel", wraplength=610).grid(row=1, column=0, sticky="w", pady=(3, 0))
-        self.print_button = CapsuleButton(footer, text="Печать…", command=self.print_order)
-        self.print_button.grid(row=0, column=1, rowspan=2, padx=(10, 0), ipadx=10, ipady=4)
-        self.save_button = CapsuleButton(footer, text="Сохранить PDF", style="Accent.TButton", command=self.save_pdf)
-        self.save_button.grid(row=0, column=2, rowspan=2, padx=(10, 0), ipadx=15, ipady=4)
+        self.print_button = CapsuleButton(footer, text="Печать…", style="Accent.TButton", command=self.print_order)
+        self.print_button.grid(row=0, column=2, rowspan=2, padx=(10, 0), ipadx=10, ipady=4)
+        self.save_button = CapsuleButton(footer, text="Сохранить PDF", command=self.save_pdf)
+        self.save_button.grid(row=0, column=1, rowspan=2, padx=(10, 0), ipadx=15, ipady=4)
 
     def _build_library(self, parent: ttk.Frame) -> None:
         library = ttk.Frame(parent, padding=(10, 0, 10, 0), width=max(260,round(235*self.root.winfo_fpixels('1i')/96)))
@@ -367,11 +380,11 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         ttk.Label(self.cover_box,textvariable=self.booklet_blank_var,wraplength=220).grid(row=2,column=0,columnspan=2,sticky='w',pady=(6,0))
         CapsuleButton(self.cover_box,text='Номера…',height=24,command=self.edit_booklet_blank_numbers).grid(row=3,column=0,sticky='ew',pady=(4,0))
         CapsuleButton(self.cover_box,text='Вставить…',height=24,command=self.insert_booklet_dialog).grid(row=3,column=1,sticky='ew',pady=(4,0))
-        CapsuleButton(library, text="＋  Добавить фото", command=self.add_dialog).grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        CapsuleButton(library, text="Открыть папку", command=self.folder_dialog).grid(row=1, column=0, sticky="ew")
+        CapsuleButton(library, text="Добавить файлы", command=self.add_dialog).grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        CapsuleButton(library, text="Открыть папку", command=self.folder_dialog).grid(row=2, column=0, sticky="ew")
         bar = ttk.Frame(library)
-        bar.grid(row=2, column=0, sticky="ew", pady=(15, 8))
-        ttk.Label(bar, text="Фотографии", style="Heading.TLabel").pack(side="left")
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ttk.Label(bar, text="Файлы", style="Heading.TLabel").pack(side="left")
         CapsuleButton(bar, text="Удалить", command=self.remove_selected, padding=(4, 2)).pack(side="right")
         self.library_canvas = tk.Canvas(library, bg=BG, highlightthickness=0)
         self.library_canvas.configure(takefocus=True)
@@ -399,14 +412,50 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         for label in (self.size_hint_label,self.quality_label):label.configure(wraplength=max(80,event.width-20))
 
     def _build_preview(self, parent: ttk.Frame) -> None:
-        panel = tk.Frame(parent, bg="#e4e6eb")
+        panel = tk.Frame(parent, bg="#E8ECF3")
         panel.grid(row=0, column=1, sticky="nsew")
         panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(1, weight=1)
-        tk.Label(panel, text="Предпросмотр печати", font=("Segoe UI", 13, "bold"), bg="#e4e6eb", fg=INK,
+        panel.rowconfigure(2, weight=1)
+        tk.Label(panel, text="Предпросмотр печати", font=("Segoe UI", 13, "bold"), bg="#E8ECF3", fg=INK,
                  anchor="w", padx=18, pady=12).grid(row=0, column=0, sticky="ew")
-        self.preview_canvas = tk.Canvas(panel, bg="#e4e6eb", highlightthickness=0)
-        self.preview_canvas.grid(row=1, column=0, sticky="nsew")
+        # All photo editing controls live above the sheet, independently of
+        # the currently selected inspector tool.
+        photo_bar = self.selected_box = ttk.Frame(panel, padding=(12, 0, 12, 6))
+        photo_bar.grid(row=1, column=0, sticky="ew")
+        for column in range(8):
+            photo_bar.columnconfigure(column, weight=1, uniform="photo-tools")
+        self.selection_title_label = ttk.Label(photo_bar, text="Фото", style="Heading.TLabel")
+        self.selection_title_label.grid(row=0, column=0, sticky="w")
+        self.selected_name_label = ttk.Label(photo_bar, textvariable=self.selected_var, style="Muted.TLabel", anchor="w")
+        self.selected_name_label._l10n_skip = True
+        self.selected_name_label.grid(row=0, column=1, columnspan=7, sticky="ew")
+        ToolTip(self.selected_name_label, lambda: self.photos[self.selected].name if 0 <= self.selected < len(self.photos) else '')
+        self.fill_button = CapsuleButton(photo_bar, text="Обрезать", command=lambda: self.selected_mode("fill"), height=28, style="Tool.TButton")
+        self.fit_button = CapsuleButton(photo_bar, text="Фото целиком", command=lambda: self.selected_mode("fit"), height=28, style="Tool.TButton")
+        self.rotate_button = CapsuleButton(photo_bar, text="↻ 90°", command=self.rotate_photo, height=28, style="Tool.TButton")
+        self.zoom_out_button = CapsuleButton(photo_bar, text="−", command=lambda: self.zoom_photo(-10), height=28, style="Tool.TButton")
+        self.zoom_button = CapsuleButton(photo_bar, text="+", command=self.zoom_photo, height=28, style="Tool.TButton")
+        for button, column, span in ((self.fill_button,0,2),(self.fit_button,2,2),(self.rotate_button,4,1),
+                                     (self.zoom_out_button,5,1),(self.zoom_button,7,1)):
+            button.grid(row=1, column=column, columnspan=span, sticky="ew", padx=(0,3), pady=2)
+        ttk.Label(photo_bar, textvariable=self.zoom_var, anchor="center").grid(row=1,column=6,sticky="ew")
+        self.flip_x_button = CapsuleButton(photo_bar,text='↔',command=lambda:self.reflect_photos(True),height=28,style="Tool.TButton")
+        self.flip_y_button = CapsuleButton(photo_bar,text='↕',command=lambda:self.reflect_photos(False),height=28,style="Tool.TButton")
+        self.reset_frame_button = CapsuleButton(photo_bar,text="Сбросить кадр",command=self.reset_frame,height=28,style="Tool.TButton")
+        self.apply_crop_button = CapsuleButton(photo_bar,text="Применить ко всем",command=self.apply_crop_to_all,height=28,style="Tool.TButton")
+        for button, column, span in ((self.flip_x_button,0,1),(self.flip_y_button,1,1),
+                                     (self.reset_frame_button,2,2),(self.apply_crop_button,4,2)):
+            button.grid(row=2,column=column,columnspan=span,sticky="ew",padx=(0,3),pady=2)
+        self.pdf_size_button = CapsuleButton(photo_bar,text='Размер из PDF',command=self.take_pdf_size,height=28,style="Tool.TButton")
+        self.pdf_size_button.grid(row=4,column=0,columnspan=8,sticky="ew",pady=2)
+        for button, hint in ((self.zoom_button,"Увеличить фото"),(self.zoom_out_button,"Уменьшить фото до 100%"),
+                             (self.flip_x_button,"Поменять местами левую и правую стороны"),
+                             (self.flip_y_button,"Поменять местами верх и низ"),
+                             (self.apply_crop_button,"Применить кадрирование ко всем"),
+                             (self.pdf_size_button,"Взять размер страницы из PDF")):
+            ToolTip(button,hint)
+        self.preview_canvas = tk.Canvas(panel, bg="#E8ECF3", highlightthickness=0)
+        self.preview_canvas.grid(row=2, column=0, sticky="nsew")
         self.preview_canvas.bind("<Configure>", self.schedule_refresh)
         self.preview_canvas.configure(cursor="hand2", takefocus=True)
         self.preview_canvas.bind("<Button-1>", self.begin_drag)
@@ -416,81 +465,86 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         self.preview_canvas.bind("<Button-2>", self.begin_sheet_pan)
         self.preview_canvas.bind("<B2-Motion>", self.move_sheet_pan)
         self.preview_canvas.bind("<ButtonRelease-2>", self.end_sheet_pan)
-        bottom = tk.Frame(panel, bg="#e4e6eb")
-        bottom.grid(row=2, column=0, sticky="ew", pady=10)
+        bottom = tk.Frame(panel, bg="#E8ECF3")
+        bottom.grid(row=3, column=0, sticky="ew", pady=4)
         bottom.columnconfigure(0, weight=0)
         bottom.columnconfigure(4, weight=1)
-        self.previous_button = CapsuleButton(bottom, text="Назад", width=6, command=lambda: self.turn_page(-1))
+        self.previous_button = CapsuleButton(bottom, text="‹", width=3, command=lambda: self.turn_page(-1))
         self.previous_button.grid(row=0, column=0,sticky="w",padx=(8,8))
-        self.page_label=tk.Label(bottom,textvariable=self.page_var,bg="#e4e6eb",font=("Segoe UI",10),width=1,wraplength=180,justify='center')
+        self.page_label=tk.Label(bottom,textvariable=self.page_var,bg="#E8ECF3",font=("Segoe UI",10),width=1,wraplength=180,justify='center')
         self.page_label.grid(row=0,column=1,sticky="ew",padx=6)
         bottom.columnconfigure(1,weight=1)
         bottom.columnconfigure(4,weight=0)
-        self.next_button = CapsuleButton(bottom, text="Далее", width=6, command=lambda: self.turn_page(1))
+        self.next_button = CapsuleButton(bottom, text="›", width=3, command=lambda: self.turn_page(1))
         self.next_button.grid(row=0,column=2,sticky="e",padx=(8,8))
         bottom.bind('<Configure>',self.resize_preview_footer)
-        self.size_hint_label=tk.Label(bottom,textvariable=self.size_hint_var,bg="#e4e6eb",fg="#626776",font=("Segoe UI",9),wraplength=300)
+        self.size_hint_label=tk.Label(bottom,textvariable=self.size_hint_var,bg="#E8ECF3",fg="#626776",font=("Segoe UI",9),wraplength=300)
         self.size_hint_label.grid(row=1,column=0,columnspan=3,pady=(7,0),sticky='ew')
-        self.quality_label=tk.Label(bottom,textvariable=self.quality_var,bg="#e4e6eb",fg="#a34451",font=("Segoe UI",9),wraplength=300)
+        self.quality_label=tk.Label(bottom,textvariable=self.quality_var,bg="#E8ECF3",fg="#a34451",font=("Segoe UI",9),wraplength=300)
+        if self.root.winfo_fpixels("1i") > 110:
+            for label in (self.quality_label, self.size_hint_label, self.page_label):
+                label.configure(font=("Segoe UI", -15))
         self.quality_label.grid(row=2,column=0,columnspan=3,pady=(4,0),sticky='ew')
-        tk.Label(bottom, textvariable=self.occupancy_var, bg="#e4e6eb", fg=MUTED,
+        tk.Label(bottom, textvariable=self.occupancy_var, bg="#E8ECF3", fg=MUTED,
                  font=("Segoe UI", 9)).grid(row=3, column=0, columnspan=5)
-        view_bar = tk.Frame(bottom, bg="#e4e6eb")
+        view_bar = tk.Frame(bottom, bg="#E8ECF3")
         view_bar.grid(row=4, column=0, columnspan=5, pady=(3, 0))
-        tk.Label(view_bar, textvariable=self.sheet_zoom_var, bg="#e4e6eb", width=6).pack(side="left")
+        tk.Label(view_bar, textvariable=self.sheet_zoom_var, bg="#E8ECF3", width=6).pack(side="left")
         self.fit_sheet_button = CapsuleButton(view_bar, text="Вписать лист", height=26, command=self.fit_sheet)
         self.fit_sheet_button.pack(side="left")
 
     def _legacy_build_settings(self, parent: ttk.Frame) -> None:
-        outer = ttk.Frame(parent, width=382)
+        dpi = self.root.winfo_fpixels('1i')/96
+        width = max(382,min(round(360*dpi),round(self.root.winfo_screenwidth()*.36)))
+        parent.columnconfigure(2,minsize=width)
+        outer = ttk.Frame(parent, width=width)
         outer.grid(row=0, column=2, sticky="nsew")
         outer.grid_propagate(False)
-        outer.rowconfigure(0, weight=1)
+        outer.rowconfigure(1, weight=1)
         outer.columnconfigure(0, weight=1)
         self.settings_canvas = tk.Canvas(outer, bg=BG, highlightthickness=0, takefocus=True)
-        self.settings_canvas.grid(row=0, column=0, sticky="nsew")
+        self.settings_canvas.grid(row=1, column=0, sticky="nsew")
         self.settings_scrollbar = RoundScrollbar(outer,command=self.settings_canvas.yview,auto_hide=False)
         outer.columnconfigure(1,minsize=self.settings_scrollbar.winfo_reqwidth())
-        self.settings_scrollbar.grid(row=0, column=1, sticky="ns")
+        self.settings_scrollbar.grid(row=1, column=1, sticky="ns")
         self.settings_scrollbar.grid_remove()
         self.settings_canvas.configure(yscrollcommand=self.settings_scrollbar.set)
-        settings = self.settings_inner = ttk.Frame(self.settings_canvas, padding=(12, 0, 12, 4))
+        settings = self.settings_inner = ttk.Frame(self.settings_canvas, padding=(7, 0, 7, 3))
         self.settings_window = self.settings_canvas.create_window((0, 0), window=settings, anchor="nw")
         self.settings_canvas.bind("<Configure>", self._update_settings_scroll)
         settings.bind("<Configure>", self._update_settings_scroll)
         self.root.bind("<FocusIn>", self._settings_focus_in, add=True)
         for key, direction in (("Prior", -1), ("Next", 1)):
             self.settings_canvas.bind(f"<{key}>", lambda event, d=direction: self.settings_canvas.yview_scroll(d, "pages"))
+        self.build_inspector(outer,settings)
+        settings = self.pages[0]
         settings.columnconfigure(1, weight=1)
 
         self.mode_combo = self._combo_row(settings, 0, "Раскладка", self.mode_var, ("Разделить лист", "Задать размер фото", "Фото с рамкой", "Открытка со сгибом", "Буклет"))
         settings.grid_slaves(row=0,column=0)[0].configure(style="Heading.TLabel")
         paper_row = ttk.Frame(settings)
-        paper_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=2)
+        paper_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=2)
         paper_row.columnconfigure(0, weight=1, uniform="paper")
         paper_row.columnconfigure(1, weight=1, uniform="paper")
-        ttk.Label(paper_row, text="Бумага").grid(row=0, column=0, sticky="w")
-        ttk.Label(paper_row, text="Ориентация").grid(row=0, column=1, sticky="w", padx=(6, 0))
+        ttk.Label(paper_row, text="Бумага", style="Heading.TLabel").grid(row=0, column=0, sticky="w")
         self.paper_combo = RoundedCombo(paper_row, self.paper_var, (*PAPERS, "Свой размер"), width=14, height=28)
         self.paper_combo.grid(row=1, column=0, sticky="ew", padx=(0, 3))
         self.paper_orientation_combo = RoundedCombo(paper_row, self.orientation_var, ("Книжная", "Альбомная"), width=14, height=28)
         self.paper_orientation_combo.grid(row=1, column=1, sticky="ew", padx=(3, 0))
-        self.card_page_button = CapsuleButton(paper_row, text="Лист по размеру карточки", height=26, command=self.use_card_page)
-        self.card_page_button.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(3, 0))
         self.paper_custom = ttk.Frame(settings)
-        self.paper_custom.grid(row=2, column=0, columnspan=2, sticky="ew", pady=2)
+        self.paper_custom.grid(row=3, column=0, columnspan=2, sticky="ew", pady=2)
         ttk.Label(self.paper_custom, text="Бумага, мм").pack(side="left", padx=(0, 6))
         dims = ttk.Frame(self.paper_custom)
         dims.pack(side="right", fill="x", expand=True)
         self.paper_entries = self._dimensions(dims, self.paper_w_var, self.paper_h_var)
 
         self.cells_box = ttk.Frame(settings)
-        self.cells_box.grid(row=3, column=0, columnspan=2, sticky="ew", pady=2)
+        self.cells_box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=2)
         self.cells_box.columnconfigure(1, weight=1)
         self.count_combo = self._combo_row(self.cells_box, 0, "Фото на листе", self.count_var, ("1", "2", "4", "6", "9"))
 
         self.exact_box = ttk.Frame(settings)
-        self.exact_box.grid(row=3, column=0, columnspan=2, sticky="ew", pady=2)
+        self.exact_box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=2)
         self.exact_box.columnconfigure(1, weight=1)
         self.print_combo = self._combo_row(self.exact_box, 0, "Размер фото", self.print_var, (*PRINT_SIZES, "Свой размер"))
         self.print_caption = self.exact_box.grid_slaves(row=0, column=0)[0]
@@ -502,6 +556,8 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         self.card_combo.grid(row=1, column=0, sticky="ew")
         ToolTip(self.card_combo, "\n".join(CARD_TEMPLATES))
         ttk.Label(self.card_box, textvariable=self.card_hint_var, style="Muted.TLabel", wraplength=330).grid(row=2, column=0, sticky="w")
+        self.card_page_button = CapsuleButton(self.card_box, text="Лист по размеру карточки", height=24, command=self.use_card_page)
+        self.card_page_button.grid(row=4, column=0, sticky="ew", pady=(2, 0))
         self.card_custom = ttk.Frame(self.card_box)
         self.card_custom.grid(row=3, column=0, sticky="ew")
         self.card_custom.columnconfigure(1, weight=1)
@@ -523,7 +579,8 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         a = NumberSpin(self.print_custom, self.print_w_var, minimum=1)
         a.grid(row=0, column=0, sticky="ew")
         self.lock_check = LockButton(self.print_custom,self.size_lock_var)
-        self.lock_check.grid(row=0, column=1, padx=5)
+        ttk.Label(self.print_custom,text="×").grid(row=0,column=1,padx=4)
+        self.lock_check.grid(row=0, column=4, padx=5)
         b = NumberSpin(self.print_custom, self.print_h_var, minimum=1)
         b.grid(row=0, column=2, sticky="ew")
         ttk.Label(self.print_custom, text="мм").grid(row=0, column=3, padx=(4, 0))
@@ -532,15 +589,15 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             row=1, column=0, columnspan=4, sticky="w", pady=(1, 0))
         self.original_button = CapsuleButton(self.exact_box, text="Исходный размер", command=self.original_size, height=26)
         self.original_button.grid(row=2, column=0, columnspan=2, sticky="w", pady=1)
-        self.capacity_row = ttk.Frame(self.exact_box)
-        self.capacity_row.grid(row=4,column=0,columnspan=2,sticky="ew")
+        self.capacity_row = ttk.Frame(settings)
+        self.capacity_row.grid(row=6,column=0,columnspan=2,sticky="ew")
         self.capacity_row.columnconfigure(0,weight=1)
-        self.capacity_label = ttk.Label(self.exact_box, textvariable=self.capacity_var, foreground=PINK,
+        self.compact_capacity = self.root.winfo_fpixels("1i") > 110
+        self.capacity_label = ttk.Label(self.capacity_row, textvariable=self.capacity_var, foreground=INK,
                   font=("Segoe UI", 10, "bold"))
-        self.capacity_label.grid(row=3, column=0, columnspan=2, sticky="w", pady=1)
-        self.placement_row = ttk.Frame(self.exact_box)
-        self.placement_row.grid(row=4, column=0, columnspan=2, sticky="ew")
-        
+        self.capacity_label.grid(row=0, column=0, sticky="w", pady=1)
+        self.placement_row = ttk.Frame(self.capacity_row)
+        self.placement_row.grid(row=int(self.compact_capacity), column=int(not self.compact_capacity), sticky="ew")
         self.placement_hint = ttk.Label(self.placement_row)
         self.placement_buttons = []
         for label in ("Авто", "Рядом", "Стопкой"):
@@ -548,8 +605,8 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
                                    command=lambda value=label: self.placement_var.set(value))
             button.pack(side="left", fill="x", expand=True, padx=1)
             self.placement_buttons.append(button)
-        alignment = self.alignment_row = ttk.Frame(self.exact_box)
-        alignment.grid(row=6, column=0, columnspan=2, sticky="ew", pady=2)
+        alignment = self.alignment_row = ttk.Frame(settings)
+        alignment.grid(row=7, column=0, columnspan=2, sticky="ew", pady=2)
         self.alignment_buttons = []
         for axis, value, hint in (("x", "left", "Слева"), ("x", "center", "По центру горизонтали"),
                                   ("x", "right", "Справа"), ("y", "top", "Сверху"),
@@ -579,14 +636,16 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             button.draw_alignment_icon = draw_icon
             ToolTip(button, hint)
             self.alignment_buttons.append((button, axis, value))
-        self.layout_advanced = FoldSection(self.exact_box, 'Дополнительно…', opened=False)
-        self.layout_advanced.grid(row=6, column=0, columnspan=2, sticky='ew')
+        self.layout_advanced = FoldSection(settings, 'Дополнительно…', opened=False)
+        self.layout_advanced.grid(row=8, column=0, columnspan=2, sticky='ew')
         self.keep_positions_check = CheckMark(self.layout_advanced.body, text="Сохранять позиции на всех листах",
                                               variable=self.keep_positions_var)
         self.keep_positions_check.pack(fill='x')
 
+        ttk.Label(settings, text="Поля и размещение", style="Heading.TLabel").grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(5, 2))
         spacing = self.spacing = ttk.Frame(settings)
-        spacing.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(2, 5))
+        spacing.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(2, 5))
         spacing.columnconfigure(1, weight=1)
         spacing.columnconfigure(3, weight=1)
         ttk.Label(spacing, text="Поля листа").grid(row=0, column=0, sticky="w", padx=(0, 5))
@@ -597,8 +656,8 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         self.gap_entry.grid(row=0, column=3, sticky="ew")
         ToolTip(spacing, "Поля и зазор. Стрелки: 1 мм / 0,01 in, дробные значения можно вводить вручную.")
 
-        self.trim_section = FoldSection(settings, 'Метки реза', opened=False)
-        self.trim_section.grid(row=5, column=0, columnspan=2, sticky='ew', pady=(0, 5))
+        self.trim_section = FoldSection(self.pages[3], 'Метки реза', opened=False)
+        self.trim_section.grid(row=11, column=0, columnspan=2, sticky='ew', pady=(0, 5))
         self.trim_box = self.trim_section.body
         self.trim_box.columnconfigure(1, weight=1)
         self.trim_combo = self._combo_row(self.trim_box, 0, "Рез", self.trim_var, ("Нет", "Линии", "Метки", "Метки и линии"))
@@ -624,7 +683,7 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         self._combo_row(self.fold_controls,0,"Метки сгиба",self.fold_marks_var,("Нет","Риски по краям","Сплошная линия"))
         self._combo_row(self.fold_controls,1,"Сторона",self.fold_side_var,("Лицевая","Оборот","Обе"))
         self.panel_box=ttk.Frame(settings)
-        self.panel_box.grid(row=3,column=0,columnspan=2,sticky='ew')
+        self.panel_box.grid(row=1,column=0,columnspan=2,sticky='ew')
         ttk.Label(self.panel_box,text='Выберите фото слева и назначьте панель',wraplength=320).grid(row=0,column=0,columnspan=2,sticky='w')
         self.panel_buttons=[]
         self.panel_box.columnconfigure((0,1),weight=1)
@@ -633,55 +692,15 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             button.grid(row=i//2+1,column=i%2,sticky='ew',padx=2,pady=2)
             self.panel_buttons.append(button)
         self.duplex_info=ttk.Label(settings,textvariable=self.capacity_var,wraplength=320)
-        self.duplex_info.grid(row=3,column=0,columnspan=2,sticky='w')
+        self.duplex_info.grid(row=1,column=0,columnspan=2,sticky='w')
         ToolTip(self.duplex_info,'Страницы в порядке чтения задаются списком слева. PDF: одна страница на сторону листа, короткий край; режим буклета в просмотрщике выключить.')
         for var in (self.center_line_var,self.fold_marks_var,self.fold_side_var):
             var.trace_add('write',self.schedule_refresh)
 
-        selected_box = ttk.LabelFrame(settings, text="Выбранное фото", padding=5)
-        self.selection_title_label = ttk.Label(selected_box,textvariable=self.selection_title_var,style="Heading.TLabel")
-        selected_box.configure(labelwidget=self.selection_title_label)
-        selected_box.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(0, 5))
-        selected_box.columnconfigure(0, weight=1)
-        selected_box.columnconfigure(1, weight=1)
-        self.selected_name_label = ttk.Label(selected_box, textvariable=self.selected_var, style="Muted.TLabel",wraplength=330)
-        self.selected_name_label._l10n_skip = True
-        self.selected_name_label.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 2))
-        ToolTip(self.selected_name_label, lambda: self.photos[self.selected].name if 0 <= self.selected < len(self.photos) else '')
-        self.fill_button = CapsuleButton(selected_box, text="Обрезать до краёв", command=lambda: self.selected_mode("fill"), height=28)
-        self.fill_button.grid(row=1, column=0, sticky="ew", padx=(0, 4))
-        self.fit_button = CapsuleButton(selected_box, text="Фото целиком", command=lambda: self.selected_mode("fit"), height=28)
-        self.fit_button.grid(row=1, column=1, sticky="ew")
-        actions = ttk.Frame(selected_box)
-        actions.grid(row=2, column=0, columnspan=2, sticky="ew", pady=3)
-        self.rotate_button = CapsuleButton(actions, text="↻ 90°", command=self.rotate_photo, height=28)
-        self.rotate_button.pack(side="left")
-        self.zoom_out_button = CapsuleButton(actions, text="−", width=2, command=lambda: self.zoom_photo(-10), height=28)
-        self.zoom_out_button.pack(side="left", padx=(4, 0))
-        ttk.Label(actions, textvariable=self.zoom_var, width=5, anchor="center").pack(side="left")
-        self.zoom_button = CapsuleButton(actions, text="+", width=2, command=self.zoom_photo, height=28)
-        self.zoom_button.pack(side="left", padx=(0, 4))
-        ToolTip(self.zoom_button, "Увеличить фото")
-        ToolTip(self.zoom_out_button, "Уменьшить фото до 100%")
-        self.reset_frame_button = CapsuleButton(actions, text="Сбросить кадр", command=self.reset_frame, height=28)
-        self.reset_frame_button.pack(side="left", fill="x", expand=True)
-        self.apply_crop_button = CapsuleButton(selected_box, text="Применить кадрирование ко всем", command=self.apply_crop_to_all, height=26)
-        self.apply_crop_button.grid(row=3, column=0, columnspan=2, sticky="ew")
-        self.pdf_size_button = CapsuleButton(selected_box, text='Взять размер страницы из PDF',
-                                              command=self.take_pdf_size, height=26)
-        self.pdf_size_button.grid(row=4,column=0,columnspan=2,sticky='ew')
-        mirrors = ttk.Frame(selected_box)
-        mirrors.grid(row=5,column=0,columnspan=2,sticky='ew',pady=2)
-        self.flip_x_button = CapsuleButton(mirrors,text='↔ Отразить',command=lambda:self.reflect_photos(True),height=26)
-        self.flip_x_button.pack(side='left',expand=True,fill='x',padx=(0,4))
-        self.flip_y_button = CapsuleButton(mirrors,text='↕ Отразить',command=lambda:self.reflect_photos(False),height=26)
-        self.flip_y_button.pack(side='left',expand=True,fill='x')
-        ToolTip(self.flip_x_button,'Поменять местами левую и правую стороны')
-        ToolTip(self.flip_y_button,'Поменять местами верх и низ')
-
-        self.color_section = FoldSection(settings, 'Цвет')
+        self.color_section = FoldSection(self.pages[2], 'Цвет', opened=False)
+        self.color_section.on_first_open = self._build_tones
         self.color_section.summary_provider = lambda opened: self.color_section.summary
-        self.color_section.grid(row=7, column=0, columnspan=2, sticky='ew')
+        self.color_section.grid(row=13, column=0, columnspan=2, sticky='ew')
         correction = self.color_section.body
         correction.columnconfigure(0, weight=1)
         ttk.Label(correction,textvariable=self.color_scope_var,style="Muted.TLabel").grid(row=10,column=0,columnspan=2,sticky="w")
@@ -695,36 +714,53 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
                 ("Оттенок", self.tint_var, "зелёный ↔ пурпурный", "tint"),
                 ("Сочность", self.saturation_var, "", "saturation"))):
             caption = ttk.Frame(correction)
-            caption.grid(row=1 + row * 2, column=0, sticky="ew")
+            caption.grid(row=2 + row * 2, column=0, sticky="ew")
             ttk.Label(caption, text=name).pack(side="left")
-            if hint:
-                ttk.Label(caption, text=hint, style="Muted.TLabel").pack(side="right", padx=4)
             if attribute == "saturation":
-                label = ttk.Label(correction, text="0", width=4, anchor="e")
+                label = SliderValue(correction)
             else:
                 label = NumberSpin(correction, variable, minimum=-100, maximum=100, increment=.5, width=6)
                 label.bind("<Return>", lambda event, var=variable: self.commit_color_number(var))
                 label.bind("<FocusOut>", lambda event, var=variable: self.commit_color_number(var))
-            label.grid(row=1 + row * 2, column=1, rowspan=2, sticky="e")
+            label.grid(row=2 + row * 2, column=1, rowspan=2, sticky="e")
             command = self.saturation_changed if attribute == "saturation" else lambda value: None
             scale = TickScale(correction, variable, -100, 100, 1 if attribute == "saturation" else .5,
                               10, 0, command, decimals=0 if attribute == "saturation" else 1, compact=True,
                               gradient={"temperature":("#74b6dc","#e7e2e5","#edb45d"),
                                         "tint":("#76b490","#e7e2e5","#c76aac"),
-                                        "saturation":("#d4bec8","#ed4787")}[attribute])
-            scale.grid(row=2 + row * 2, column=0, sticky="ew")
+                                        "saturation":("#DFE3EA","#DFE3EA")}[attribute])
+            if attribute=="saturation":
+                label.track = scale.scale
+            scale.ticks.pack_forget()
+            scale.grid(row=3 + row * 2, column=0, sticky="ew")
+            if hint:
+                ToolTip(scale.scale, hint)
             scale.scale.bind("<ButtonRelease-1>", self.finish_color_preview, add=True)
             setattr(self, attribute + "_label", label)
             setattr(self, attribute + "_scale", scale)
-        curve_row = ttk.Frame(correction)
-        curve_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=2)
+        self.curves_section = FoldSection(self.pages[2], 'Кривые', opened=False)
+        self.curves_section.grid(row=14, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+        for section in (self.color_section, self.curves_section):
+            section.header.configure(command=lambda s=section: self._toggle_adjustments(s))
+        curve_row = self.curves_section.body
+        scope = ttk.Frame(curve_row)
+        scope.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 3))
+        scope.columnconfigure((0, 1), weight=1, uniform="scope")
+        self.all_curve_button = CapsuleButton(scope, text="Все фото", height=27,
+                                              command=lambda: self.set_individual_curve(False))
+        self.photo_curve_button = CapsuleButton(scope, text="Выбранное фото", height=27,
+                                                command=lambda: self.set_individual_curve(True))
+        self.all_curve_button.grid(row=0, column=0, sticky="ew", padx=(0, 2))
+        self.photo_curve_button.grid(row=0, column=1, sticky="ew", padx=(2, 0))
         curve_row.columnconfigure(0, weight=1)
         self.curves_button = CapsuleButton(curve_row, text="Кривые RGB…", command=self.open_curves, height=28)
-        self.curves_button.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+        self.curves_button.grid(row=1, column=0, sticky="ew", padx=(0, 5))
         self.before_button = CapsuleButton(curve_row, text="До", command=lambda: self.set_before(True), height=28)
-        self.before_button.grid(row=0, column=1, padx=(0, 3))
+        self.before_button.grid(row=1, column=1, padx=(0, 3))
         self.after_button = CapsuleButton(curve_row, text="После", command=lambda: self.set_before(False), height=28)
-        self.after_button.grid(row=0, column=2)
+        self.after_button.grid(row=1, column=2)
+        ttk.Label(curve_row, textvariable=self.curve_status_var, style="Muted.TLabel").grid(
+            row=2, column=0, columnspan=3, sticky="w")
         color_actions = ttk.Frame(correction)
         color_actions.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(2, 0))
         CapsuleButton(color_actions, text="Яркость", command=self.open_advanced, height=26).pack(side="left")
@@ -739,13 +775,49 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             ToolTip(b,hint)
             self.to_buttons[mode]=b
         output = ttk.Frame(settings)
-        output.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        output.grid(row=15, column=0, columnspan=2, sticky="ew", pady=(2, 0))
         output.columnconfigure(1, weight=1)
-        self.output_combo = self._combo_row(output, 0, "Разрешение вывода", self.output_ppi_var, ("300", "600"))
+        self.output_combo = self._combo_row(output, 0, "Вывод · ppi", self.output_ppi_var, ("300", "600"))
+        output.grid_slaves(row=0, column=0)[0].configure(style="Heading.TLabel")
         ToolTip(self.output_combo, "300 / 600 ppi: плотность растра PDF и прямой печати. Размеры в мм сохраняются.")
-        self._wheel(self.settings_canvas, self.settings_canvas)
-        for scale in (self.temperature_scale, self.tint_scale, self.saturation_scale):
-            scale.scale.unbind("<MouseWheel>")
+
+    def _toggle_adjustments(self, section):
+        section.toggle()
+        if section.opened:
+            # A header near the bottom otherwise opens entirely below the fold.
+            self.settings_canvas.update_idletasks()
+            canvas = self.settings_canvas
+            height = max(1, self.settings_inner.winfo_reqheight())
+            bottom = section.winfo_y() + section.winfo_height()
+            if bottom > canvas.yview()[1] * height:
+                canvas.yview_moveto(min(section.winfo_y(), bottom - canvas.winfo_height()) / height)
+
+    def _build_tones(self):
+        box = ttk.Frame(self.color_section.body)
+        box.grid(row=1, column=0, columnspan=2, sticky="ew")
+        box.columnconfigure(0, weight=1)
+        self.tone_labels = {}
+        for row, (key, name) in enumerate(TONES.items()):
+            ev = key == 'exposure'
+            limit = 3 if ev else 100
+            caption = ttk.Frame(box)
+            caption.grid(row=row * 2, column=0, sticky="ew")
+            ttk.Label(caption, text=name).pack(side="left")
+            label = self.tone_labels[key] = SliderValue(caption)
+            label._l10n_skip = True
+            label.pack(side="right")
+            scale = TickScale(box, self.tone_vars[key], -limit, limit, .1 if ev else 1,
+                              1 if ev else 10, 0, lambda value: None, decimals=int(ev),
+                              compact=True, gradient=("#DFE3EA", "#DFE3EA"))
+            scale.ticks.pack_forget()
+            label.track = scale.scale
+            scale.grid(row=row * 2 + 1, column=0, sticky="ew")
+            scale.scale.bind("<ButtonRelease-1>", self.finish_color_preview, add=True)
+            setattr(self, key + "_scale", scale)
+            setattr(self, key + "_label", label)
+        self._wheel(box, self.settings_canvas)
+        self._update_color_labels()
+        localize_tree(box)
 
     def _update_settings_scroll(self, event=None):
         if self._closing:
@@ -789,10 +861,17 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         frame = ttk.Frame(window, padding=16)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text=self.display_text("Гамма"), style="Heading.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(frame, textvariable=self.gamma_label_var).grid(row=0, column=1, sticky="e")
-        self.gamma_scale = TickScale(frame, self.gamma_var, .5, 2, .01, .1, 1, lambda value: None, decimals=2)
+        gamma_value = SliderValue(frame)
+        gamma_value.grid(row=0,column=1,sticky="e")
+        gamma_value.display(self.gamma_label_var.get())
+        self.gamma_scale = TickScale(frame, self.gamma_var, .5, 2, .01, .1, 1, lambda value: None, decimals=2,gradient=("#DFE3EA","#DFE3EA"))
         self.gamma_scale.grid(row=1, column=0, columnspan=2, sticky="ew", pady=6)
-        self.gamma_scale.scale.configure(length=300)
+        self.gamma_scale.ticks.pack_forget()
+        self.gamma_scale.scale.configure(width=300)
+        self.gamma_scale.scale.neutral = 1
+        gamma_value.track = self.gamma_scale.scale
+        trace = self.gamma_label_var.trace_add("write",lambda *_:gamma_value.display(self.gamma_label_var.get()))
+        gamma_value.bind("<Destroy>",lambda e:self.gamma_label_var.trace_remove("write",trace))
         self.gamma_scale.scale.bind("<ButtonRelease-1>", self.finish_color_preview, add=True)
         ttk.Label(frame, text="Двойной щелчок: 1,00", style="Muted.TLabel").grid(row=2, column=0, columnspan=2)
         CapsuleButton(frame, text="Готово", command=window.destroy).grid(row=3, column=0, columnspan=2, sticky="ew", pady=(10, 0))
@@ -941,6 +1020,8 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         self.paper_w_var.set(repr(card.width))
         self.paper_h_var.set(repr(card.height))
         self.orientation_var.set("Альбомная" if card.width > card.height else "Книжная")
+        self.separate_margins_var.set(False)
+        self.printer_margins_var.set(False)
         self.margin_var.set("0")
         self.gap_var.set("0")
         self.placement_var.set("Авто")
@@ -955,18 +1036,31 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         if mode != self._fold_mode:
             if self._fold_mode is not None:
                 self._fold_states[self._fold_mode] = (self.color_section.opened, self.trim_section.opened)
-            color, trim = self._fold_states.get(mode, (mode == 'Разделить лист', False))
-            self.color_section.set_open(color)
-            self.trim_section.set_open(trim)
+            color, trim = self._fold_states.get(mode, (False, False))
+            if self.tool_tab == 3:
+                self.trim_section.set_open(True)
             self._fold_mode = mode
         colors = [self.correction] + [p.correction for p in self.photos if p.correction is not None]
-        corrected = any(c != Correction() for c in colors) or any(p.curve is not None and p.curve != Correction().curve for p in self.photos)
+        neutral = Correction()
+        corrected = any(replace(c, curve=neutral.curve) != neutral for c in colors)
+        curved = self.global_curve != neutral.curve or any(p.curve is not None for p in self.photos)
+        self.curves_section.update_header('есть коррекция' if curved else 'без правок')
         self.color_section.update_header('есть коррекция' if corrected else 'без правок')
-        summary='нет' if self.trim_var.get() == 'Нет' else self.trim_var.get().lower()+', '+self.trim_inset_var.get()+' мм внутрь'
-        if self.trim_var.get()=='Метки и линии':summary='метки '+self.mark_inset_var.get()+' мм, линии '+self.line_inset_var.get()+' мм'
-        if self.center_line_var.get()!='Нет': summary+=' · '+self.center_line_var.get()
-        if self.mode_var.get() in ('Открытка со сгибом','Буклет') and self.fold_marks_var.get()!='Нет': summary+=' · '+self.fold_marks_var.get()
+        duplex = mode in ('Открытка со сгибом', 'Буклет')
+        self.trim_section.title = 'Метки реза и сгиба' if duplex else 'Метки реза'
+        summary = self.trim_var.get().lower()
+        if duplex and self.fold_marks_var.get() != 'Нет':
+            summary += ' · сгиб'
+        elif self.center_line_var.get() != 'Нет':
+            summary += ' · центр'
         self.trim_section.update_header(summary)
+        for i,shown in ((2,corrected or curved),(3,summary!="нет" or any(v.get() not in ("0","0,0","") for v in self.bleed_vars))):
+            dot = self.tab_labels[i][2]
+            if shown:
+                dot.place(in_=self.tab_labels[i][0],relx=1,x=-13,y=6)
+                dot.tk.call("raise",dot._w)
+            else:
+                dot.place_forget()
 
     def reset_settings(self):
         if not messagebox.askyesno('Сбросить настройки?',
@@ -998,6 +1092,11 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             self.reset_production_settings()
             self._undo_stack.clear()
             self._fold_states.clear()
+            self.individual_curve_var.set(False)
+            self.layout_advanced.set_open(False)
+            self.scope_override = None
+            if self.tool_tab==2:
+                self.show_color(self.color_tab)
             self._fold_mode = None
         finally:
             self._size_updating = False
@@ -1042,15 +1141,9 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             widget.grid() if self.trim_var.get() != 'Нет' and not combined else widget.grid_remove()
         self.trim_hint_label.grid() if self.trim_var.get()!='Нет' else self.trim_hint_label.grid_remove()
         self.combined_trim_box.grid() if combined else self.combined_trim_box.grid_remove()
-        # Keep spacing beside size/capacity/alignment in the exact-size group.
-        self.spacing.grid_forget()
-        self.spacing.grid(in_=self.exact_box if exact or cards else self.settings_inner,
-                          row=3 if exact or cards else 4, column=0, columnspan=2, sticky='ew', pady=2)
-        # The capacity follows spacing; placement and alignment remain independent.
-        self.capacity_label.grid(in_=self.capacity_row,row=0,column=0,columnspan=1,sticky="w")
-        self.placement_row.grid(in_=self.capacity_row,row=0,column=1,columnspan=1,sticky="e")
-        self.alignment_row.grid_configure(row=5)
-        self.layout_advanced.grid_configure(row=6)
+        self.capacity_row.grid() if exact or cards else self.capacity_row.grid_remove()
+        self.alignment_row.grid() if exact or cards else self.alignment_row.grid_remove()
+        self.keep_positions_check.pack(fill='x') if exact or cards else self.keep_positions_check.pack_forget()
         duplex=self.mode_var.get() in ("Открытка со сгибом","Буклет")
         if duplex:
             self.cells_box.grid_remove()
@@ -1076,11 +1169,17 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         else:
             self.pdf_size_button.grid_remove()
         for button in (self.fill_button, self.fit_button, self.rotate_button, self.flip_x_button,self.flip_y_button,self.reset_frame_button, self.zoom_button,
-                       self.apply_crop_button, self.original_button):
+                       self.apply_crop_button, self.profile_button, self.pdf_size_button, self.original_button):
             self._state(button, selected)
         zoom = self.photos[self.selected].zoom if selected else 1.0
         group = self.editing_photos()
         self.selection_title_var.set(f'Выбрано: {len(group)} фото' if len(group)>1 else 'Выбранное фото')
+        self.crop_value.set(round(zoom*100))
+        if selected:
+            from .input_profiles import caption
+            self._profile_caption = caption(self.photos[self.selected],self.language_var.get()=="English")
+        else:
+            self._profile_caption = "ICC"
         self.zoom_var.set('—' if len({p.zoom for p in group})>1 else f"{round(zoom * 100)}%")
         self._state(self.zoom_out_button, any(p.zoom>1.000001 for p in group))
         for button, axis, value in self.alignment_buttons:
@@ -1088,16 +1187,18 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             button.configure(style="Chosen.TButton" if active else "TButton")
         for button in self.placement_buttons:
             button.configure(style="Chosen.TButton" if button.cget("text") == self.placement_var.get() else "TButton")
-        self.fill_button.configure(style="Chosen.TButton" if group and all(p.mode=='fill' for p in group) else "TButton")
-        self.fit_button.configure(style="Chosen.TButton" if group and all(p.mode=='fit' for p in group) else "TButton")
+        self.fill_button.configure(style="Chosen.TButton" if group and all(p.mode=='fill' for p in group) else "Tool.TButton")
+        self.fit_button.configure(style="Chosen.TButton" if group and all(p.mode=='fit' for p in group) else "Tool.TButton")
+        for i,button in enumerate(self.compare_buttons):
+            button.configure(style="Chosen.TButton" if (i==0)==self.preview_before else "TButton")
         self.before_button.configure(style="Chosen.TButton" if self.preview_before else "TButton")
         self.after_button.configure(style="TButton" if self.preview_before else "Chosen.TButton")
-        name = self.photos[self.selected].name if selected else self.display_text("Выберите снимок слева или на листе")
-        self.selected_var.set(name if len(name) <= 40 else name[:37] + "…")
+        name = self.photos[self.selected].name if selected else self.display_text("Выберите фотографию на листе или в списке файлов")
+        self.selected_var.set(name if not selected or len(name) <= 40 else name[:37] + "…")
         if len(group)>1:
             differences = [label for attribute,label in (('mode','Кадрирование'),('rotation','Поворот'),('zoom','Масштаб'))
                            if len({getattr(p,attribute) for p in group})>1]
-            self.selected_var.set('Разные значения: '+', '.join(differences) if differences else f'Выбрано: {len(group)} фото')
+            self.selected_var.set(self.display_text('Разные значения: '+', '.join(differences) if differences else self.selection_title_var.get()))
         self.sync_color_controls()
         self.sync_fold_sections()
 
@@ -1108,6 +1209,8 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             self.root.after_cancel(self._refresh_job)
         self._refresh_job = None
         self._sync_controls()
+        from .core import InnerMarginError
+        self.inner_error.grid_remove()
         try:
             if any(not var.get().isascii() or not var.get().isdigit() or int(var.get()) < 1 for var in self.copy_vars):
                 raise ValueError("Укажите число копий не меньше 1. Для исключения фото используйте «Удалить».")
@@ -1119,12 +1222,11 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
                 self._cut_error=error
                 layout=replace(layout,trim_mode='none')
                 layout.validate()
-            fmt = lambda value: f"{value:g}".replace(".", ",")
+            fmt = lambda value: physical_text(value,self.language_var.get()=="English")
             if layout.card:
                 c = layout.card
                 self.card_hint_var.set(f"Карточка {fmt(c.width)} × {fmt(c.height)} мм · "
-                                       f"Окно {fmt(c.window_width)} × {fmt(c.window_height)} мм\n"
-                                       f"Сверху {fmt(c.top)} мм · Слева {fmt(c.left)} мм")
+                                       f"Окно {fmt(c.window_width)} × {fmt(c.window_height)} мм")
             inset = layout.effective_trim_inset
             width,height=layout.print_width-2*inset,layout.print_height-2*inset
             if layout.trim_mode=='both':
@@ -1172,7 +1274,15 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             if layout.duplex:
                 sheets=total//2
                 self.counter_var.set(f"{sheets} {'лист' if sheets%10==1 and sheets%100!=11 else 'листа' if sheets%10 in (2,3,4) and sheets%100 not in (12,13,14) else 'листов'} · {total} {'стороны' if total%10 in (2,3,4) and total%100 not in (12,13,14) else 'сторон'}")
-            else:self.counter_var.set(f"Отпечатков: {print_count(self.photos)}  ·  Листов: {total}")
+            else:
+                n = print_count(self.photos)
+                def plural(value, forms):
+                    return forms[2 if 11<=value%100<=14 else 0 if value%10==1 else 1 if value%10 in (2,3,4) else 2]
+                if self.language_var.get()=="English":
+                    summary = f"{n} print{'s' if n!=1 else ''} · {total} sheet{'s' if total!=1 else ''}"
+                else:
+                    summary = f"{n} {plural(n,('отпечаток','отпечатка','отпечатков'))} · {total} {plural(total,('лист','листа','листов'))}"
+                self.counter_var.set(summary)
             self.sync_library_labels()
             self._state(self.previous_button, self.page > 0)
             self._state(self.next_button, self.page < total - 1)
@@ -1187,7 +1297,8 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             if layout.mode == "booklet":
                 auto=[str(i+1) for i,p in enumerate(self.booklet_leaves) if p['auto']]
                 self.capacity_var.set('Добавлено для сгиба: '+str(len(auto))+(' · № '+', '.join(auto) if auto else ''))
-            w, h = cells[0].width, cells[0].height
+            content = layout.photo_area(cells[0]) if layout.mode == "booklet" else cells[0]
+            w, h = content.width, content.height
             self.size_hint_var.set(f"Лист {fmt(layout.page_size[0])} × {fmt(layout.page_size[1])} мм · "
                                    f"{'Карточка' if layout.card else 'Размер фото'} {fmt(w)} × {fmt(h)} мм")
             self.quality_var.set("")
@@ -1210,6 +1321,11 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             self.draw_preview()
             if self._curves_editor:
                 self._curves_editor.sync()
+        except InnerMarginError as error:
+            self.inner_error.configure(text=str(error))
+            self.inner_error.grid()
+            self._state(self.save_button, False)
+            self._state(self.print_button, False)
         except (ValueError, OSError, Image.DecompressionBombError) as error:
             self.cancel_async_preview()
             self.layout = None
@@ -1252,7 +1368,7 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         self.preview_origin, self.preview_scale = (x, y), scale
         if self._preview_display_structure != frame.structure or not canvas_widget.find_withtag('preview_base'):
             canvas_widget.delete('all')
-            self.preview_image = ImageTk.PhotoImage(rendered)
+            self.preview_image = ImageTk.PhotoImage(for_display(rendered))
             self._preview_shadow = canvas_widget.create_rectangle(x+4,y+5,x+rendered.width+4,y+rendered.height+5,
                 fill='#cdd0d7',outline='',tags='preview_base')
             self._preview_canvas_item = canvas_widget.create_image(x,y,image=self.preview_image,anchor='nw',tags='preview_base')
@@ -1260,7 +1376,7 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             self._preview_display_structure = frame.structure
         else:
             for box,tile in frame.changed:
-                patch = ImageTk.PhotoImage(tile)
+                patch = ImageTk.PhotoImage(for_display(tile))
                 self.preview_image.tk.call(str(self.preview_image),'copy',str(patch),'-to',box[0],box[1])
             canvas_widget.coords(self._preview_shadow,x+4,y+5,x+rendered.width+4,y+rendered.height+5)
             canvas_widget.coords(self._preview_canvas_item,x,y)
@@ -1293,7 +1409,7 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             coords = (x + cell.x * scale, y + cell.y * scale,
                       x + (cell.x + cell.width) * scale, y + (cell.y + cell.height) * scale)
             canvas_widget.create_rectangle(*coords, outline=PINK if index in self.selected_rows else "#d1d3da",
-                                           width=3 if instance == (self.page, slot) else 1,
+                                           width=2 if instance == (self.page, slot) else 1,
                                            tags=("selected_instance" if instance == (self.page, slot) else
                                                  "selected_copy" if index in self.selected_rows else "photo_border",'preview_overlay'))
             if instance == (self.page,slot) and self.layout.mode!='repeat' and (index >= 0 or self.layout.mode=='booklet') and (self.layout.mode!='booklet' or 0 < spread_positions(len(booklet_pages(self.photos,self.layout)),self.page)[slot%2] < len(booklet_pages(self.photos,self.layout))-1):
@@ -1468,11 +1584,14 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
                 if (path,page) in existing:
                     skipped += 1
                     continue
-                photo = Photo(path,**({'tiff_page':page} if is_tiff else {'pdf_page':page}))
+                photo = Photo(path,profile_policy=self.input_policy,**({'tiff_page':page} if is_tiff else {'pdf_page':page}))
                 try:
+                    from .input_profiles import describe
+                    describe(photo)
                     image = load_preview_source(photo)
                     thumbnail = ImageOps.contain(image,(90,72),Image.Resampling.LANCZOS)
-                    thumbnail_image = ImageTk.PhotoImage(thumbnail)
+                    self.remember_thumbnail(photo,thumbnail)
+                    thumbnail_image = ImageTk.PhotoImage(for_display(thumbnail))
                 except Exception as error:
                     skipped += 1
                     errors.append(f'{photo.name}: {error}')
@@ -1499,9 +1618,7 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         return added, skipped
 
     def _add_thumbnail(self, index: int, image: ImageTk.PhotoImage) -> None:
-        if hasattr(self,'_thumb_cache'):
-            self.remember_thumbnail(self.photos[index],ImageTk.getimage(image))
-        frame = tk.Frame(self.library_inner, bg="white", highlightbackground="#e4dfe5", highlightthickness=1, padx=5, pady=8)
+        frame = tk.Frame(self.library_inner, bg="white", highlightbackground="#DFE3EA", highlightthickness=1, padx=5, pady=8)
         frame._source_key=self.thumbnail_key(self.photos[index])
         frame.pack(fill="x", pady=(0, 6))
         display=tk.PhotoImage(master=self.root)
@@ -1588,9 +1705,9 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             if getattr(widgets[0],'_selection_state',None)==(chosen,active):
                 continue
             widgets[0]._selection_state=(chosen,active)
-            color = "#ffd8e9" if chosen else "#fff0f6" if active else "#ffffff"
-            widgets[0].configure(highlightbackground=PINK if chosen or active else "#e4dfe5",
-                                 highlightthickness=2 if chosen else 1)
+            color = "#FFE5EE" if chosen else "#fff0f6" if active else "#ffffff"
+            widgets[0].configure(highlightbackground=PINK if chosen or active else "#DFE3EA",
+                                 highlightthickness=1)
             for widget in widgets:
                 widget.configure(bg=color)
                 for child in widget.winfo_children():
@@ -1769,7 +1886,7 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
         rounded = round(float(value))
         if self.saturation_var.get() != rounded:
             self.saturation_var.set(rounded)
-        self.saturation_label.configure(text=f"{rounded:+d}" if rounded else "0")
+        self.saturation_label.display(f"{rounded:+d}" if rounded else "0")
 
     def set_before(self, before: bool) -> None:
         self.preview_before = before
@@ -1781,7 +1898,7 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             return
         self.preview_driver_margins = None
         self.refresh()
-        if self.layout is None or not self.photos or getattr(self,'_cut_error',None) or getattr(self,'_mark_issues',()):
+        if self.inner_error.winfo_manager() or self.layout is None or not self.photos or getattr(self,'_cut_error',None) or getattr(self,'_mark_issues',()):
             return
         from .vector_pdf import pdf_export_notices
         notices=pdf_export_notices(self.photos,self.correction)
@@ -1797,7 +1914,7 @@ class IllusivePrintApp(WorkspaceMixin, OutputUIMixin, ProductionMixin, ImportMix
             self._print_dialog.window.lift()
             return
         self.refresh()
-        if self.layout is None or not self.photos or getattr(self,'_cut_error',None) or getattr(self,'_mark_issues',()):
+        if self.inner_error.winfo_manager() or self.layout is None or not self.photos or getattr(self,'_cut_error',None) or getattr(self,'_mark_issues',()):
             return
         from .print_dialog import PrintDialog
         try:
@@ -1824,13 +1941,19 @@ def create_root() -> tk.Tk:
 
 
 def main() -> None:
-    if len(sys.argv)>=3 and sys.argv[1] in ('--production-self-check','--polish-self-check','--workspace-self-check','--tiff-self-check','--printer-self-check'):
+    if len(sys.argv)>=3 and sys.argv[1] in ('--release-self-check','--tone-self-check','--production-self-check','--polish-self-check','--workspace-self-check','--tiff-self-check','--printer-self-check'):
         os.environ['OTTISK_PHOTO_PREFERENCES']=str(Path(sys.argv[2]).resolve()/'qa-preferences.json')
     root = create_root()
-    if len(sys.argv)>=4 and sys.argv[1] in ('--duplex-self-check','--production-self-check','--polish-self-check'):
+    if len(sys.argv)>=4 and sys.argv[1] in ('--release-self-check','--tone-self-check','--duplex-self-check','--production-self-check','--polish-self-check'):
         root.tk.call('tk','scaling',float(sys.argv[3])/100*96/72)
     app = IllusivePrintApp(root)
-    if len(sys.argv)>=3 and sys.argv[1]=='--printer-self-check':
+    if len(sys.argv)>=3 and sys.argv[1]=='--release-self-check':
+        from .release_check import run
+        root.after(150,lambda:run(app,Path(sys.argv[2])))
+    elif len(sys.argv)>=3 and sys.argv[1]=='--tone-self-check':
+        from .tone_check import run
+        root.after(150,lambda:run(app,Path(sys.argv[2]),sys.argv[4:]))
+    elif len(sys.argv)>=3 and sys.argv[1]=='--printer-self-check':
         from .printer_check import run
         root.after(150,lambda:run(app,sys.argv[2]))
     elif len(sys.argv)>=4 and sys.argv[1]=='--tiff-self-check':

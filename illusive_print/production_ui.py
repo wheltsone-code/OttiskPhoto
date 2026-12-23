@@ -30,6 +30,19 @@ class ProductionMixin:
         self.booklet_method_var=tk.StringVar(value='По размеру листа')
         self.booklet_format_var=tk.StringVar(value='A5 · 148 × 210 мм')
         self.booklet_w_var=tk.StringVar(value='148');self.booklet_h_var=tk.StringVar(value='210')
+        self.inner_margin_var = tk.StringVar(value='0')
+        self.separate_margins_var = tk.BooleanVar(value=False)
+        self.edge_vars = []
+        for side in ('left','top','right','bottom'):
+            var = tk.StringVar(value='0')
+            setattr(self, 'margin_' + side + '_var', var)
+            self.edge_vars.append(var)
+            self._mode_vars['margin_' + side] = var
+        self._mode_vars['separate_margins'] = self.separate_margins_var
+        for settings in (self._mode_settings, self._factory_settings):
+            for values in settings.values():
+                values.update({'margin_' + side: values['margin'] for side in ('left','top','right','bottom')})
+                values['separate_margins'] = False
         self.booklet_copies_var=tk.StringVar(value='1')
         self.bleed_vars=[tk.StringVar(value='0') for _ in range(4)]
         self.bleed_lock_var=tk.BooleanVar(value=True)
@@ -49,6 +62,7 @@ class ProductionMixin:
 
     def reset_production_settings(self):
         self.printer_margins_var.set(False)
+        self.inner_margin_var.set('0')
         self.printer_binding=None
         self._margin_query_key=None
         self._repeat_updating=True
@@ -59,27 +73,24 @@ class ProductionMixin:
 
     def _build_settings(self,parent):
         self._legacy_build_settings(parent)
-        self.printer_margins_check=CheckMark(self.spacing,text='Поля принтера',variable=self.printer_margins_var,
+        self.printer_margins_check=CheckMark(self.spacing,text='Учитывать поля принтера',variable=self.printer_margins_var,
                                             command=self.toggle_printer_margins)
         self.printer_margins_check.configure(height=24)
         self.printer_margins_check.grid(row=1,column=0,columnspan=2,sticky='ew')
-        CapsuleButton(self.spacing,text='Настроить поля…',height=24,command=self.open_printer_settings).grid(
+        CapsuleButton(self.spacing,text='Настроить поля…',width=16,height=26,command=self.open_printer_settings).grid(
             row=1,column=2,columnspan=2,sticky='e')
         ToolTip(self.printer_margins_check,lambda:self.printer_hint_var.get() or
                 self.display_text('Поля: слева / сверху / справа / снизу'))
-        for widget in self.settings_inner.grid_slaves():
-            row=int(widget.grid_info()['row'])
-            if row>=5:widget.grid_configure(row=row+3)
         self.mode_combo.values=('Задать размер фото','Тираж','Буклет','Разделить лист','Фото с рамкой','Открытка со сгибом')
         captions={'Задать размер фото':'Точный размер · N-Up','Тираж':'Тираж · Step & Repeat'}
         self.mode_combo.format_value=lambda key:self.display_text(captions.get(key,key))
         self.mode_combo.format_popup_value=self.mode_combo.format_value
         self.mode_combo._sync()
-        CapsuleButton(self.paper_combo.master,text='Управление форматами…',height=24,command=self.manage_papers).grid(row=3,column=0,columnspan=2,sticky='ew',pady=(3,0))
+        CapsuleButton(self.paper_combo.master,text='Управление форматами…',width=19,height=26,command=self.manage_papers).grid(row=0,column=1,sticky='e',pady=(3,0))
         self.fixed_orientation_label=ttk.Label(self.paper_combo.master,text='Альбомная',style='Muted.TLabel')
         self.fixed_orientation_label.grid(row=1,column=1,sticky='ew',padx=(6,0))
-        self.production_box=ttk.Frame(self.settings_inner)
-        self.production_box.grid(row=3,column=0,columnspan=2,sticky='ew',pady=3)
+        self.production_box=ttk.Frame(self.pages[0])
+        self.production_box.grid(row=1,column=0,columnspan=2,sticky='ew',pady=3)
         self.production_box.columnconfigure(1,weight=1)
         self.repeat_box=ttk.Frame(self.production_box);self.repeat_box.grid(row=0,column=0,columnspan=2,sticky='ew')
         self.repeat_box.columnconfigure(1,weight=1)
@@ -120,7 +131,7 @@ class ProductionMixin:
         self.booklet_copies_combo=self._combo_row(self.booklet_exact_box,2,'Экземпляров на листе',self.booklet_copies_var,('1',))
         self.booklet_exact_box.grid_slaves(row=2,column=0)[0].grid_configure(columnspan=2)
         self.booklet_copies_combo.grid_configure(row=3,column=0,columnspan=2)
-        self.bleed_section=FoldSection(self.settings_inner,'Вылеты',opened=False);self.bleed_section.grid(row=6,column=0,columnspan=2,sticky='ew',pady=2)
+        self.bleed_section=FoldSection(self.pages[3],'Вылеты',opened=False);self.bleed_section.grid(row=9,column=0,columnspan=2,sticky='ew',pady=2)
         self.bleed_entries=[]
         for row,(label,var) in enumerate(zip(('Слева','Сверху','Справа','Снизу'),self.bleed_vars)):
             ttk.Label(self.bleed_section.body,text=label).grid(row=row,column=0,sticky='w')
@@ -130,8 +141,27 @@ class ProductionMixin:
         self.bleed_lock_check=LockButton(self.bleed_section.body,self.bleed_lock_var,tips=('Разблокировать вылеты','Связать вылеты'))
         self.bleed_lock_check.grid(row=0,column=2,padx=(6,0))
         ttk.Label(self.bleed_section.body,text='Зазор — между внешними границами вылетов',wraplength=315,style='Muted.TLabel').grid(row=4,column=0,columnspan=2,sticky='w')
-        self.production_hint=ttk.Label(self.settings_inner,textvariable=self.production_hint_var,wraplength=325,style='Muted.TLabel')
-        self.production_hint.grid(row=7,column=0,columnspan=2,sticky='ew',pady=(3,6))
+        self.production_hint=ttk.Label(self.pages[0],textvariable=self.production_hint_var,wraplength=325,style='Muted.TLabel')
+        self.production_hint.bind("<Configure>",lambda e:self.production_hint.configure(wraplength=max(100,e.width)))
+        self.production_hint.grid(row=10,column=0,columnspan=2,sticky='ew',pady=(3,6))
+        ttk.Label(self.booklet_size_box, text='Поле у корешка, мм').grid(row=3, column=0, sticky='w', pady=4)
+        self.inner_entry = NumberSpin(self.booklet_size_box, self.inner_margin_var, maximum=float('inf'))
+        self.inner_entry.grid(row=3, column=1, sticky='ew', padx=(6, 0))
+        self.production_fields.append(self.inner_entry)
+        self.inner_error = ttk.Label(self.booklet_size_box, foreground='#ab245c', wraplength=320)
+        self.inner_error.grid(row=4, column=0, columnspan=2, sticky='w')
+        self.inner_margin_var.trace_add('write', self.schedule_refresh)
+        advanced = self.layout_advanced.body
+        self.edge_toggle = CheckMark(advanced, text='Поля по сторонам', variable=self.separate_margins_var)
+        self.edge_toggle.pack(fill='x')
+        self.edge_box = ttk.Frame(advanced)
+        self.edge_box.columnconfigure((1, 3), weight=1)
+        for i, (label, var) in enumerate(zip(('Слева','Сверху','Справа','Снизу'), self.edge_vars)):
+            row, col = divmod(i, 2)
+            ttk.Label(self.edge_box, text=label).grid(row=row, column=2*col, sticky='w', padx=3)
+            field = NumberSpin(self.edge_box, var, width=5)
+            field.grid(row=row, column=2*col+1, sticky='ew')
+            self.production_fields.append(field)
         for field in self.production_fields:field.bind_units(self)
         for var in (self.repeat_front_var,self.repeat_back_var,self.repeat_duplex_var,self.repeat_fill_var,self.repeat_quantity_var,self.repeat_w_var,self.repeat_h_var,self.repeat_lock_var,self.repeat_edge_var,self.booklet_method_var,self.booklet_format_var,self.booklet_w_var,self.booklet_h_var,self.booklet_copies_var):
             var.trace_add('write',self.schedule_refresh)
@@ -141,10 +171,10 @@ class ProductionMixin:
         self.size_lock_var.trace_add('write',self.exact_relock)
         self.booklet_format_var.trace_add('write',self.booklet_format_changed)
         from .ui_icons import install_icons
+        self.finish_inspector()
         install_icons(self)
-        self._wheel(self.production_box,self.settings_canvas)
-        self._wheel(self.bleed_section,self.settings_canvas)
-        self._wheel(self.production_hint,self.settings_canvas)
+        self._wheel(self.settings_canvas, self.settings_canvas)
+        ToolTip(self.paper_orientation_combo, 'Ориентация')
 
     def bleed_changed(self,index):
         # Restoring mode/order values must preserve independently stored sides.
@@ -229,10 +259,8 @@ class ProductionMixin:
         # Exact-size controls retain their established group above bleed controls.
         # grid_configure also maps a hidden frame. Only place this group in modes
         # that use it, or its empty surface covers the photo-count/panel controls.
-        if repeat or booklet:self.production_box.grid(row=3)
+        if repeat or booklet:self.production_box.grid(row=1)
         else:self.production_box.grid_remove()
-        if exact:self.spacing.grid_configure(in_=self.exact_box,row=3)
-        if not exact and mode!='Фото с рамкой':self.spacing.grid_configure(row=5)
         self.bleed_section.grid() if repeat or booklet or exact or mode=='Открытка со сгибом' else self.bleed_section.grid_remove()
         if repeat:self.cells_box.grid_remove();self.exact_box.grid_remove()
         for pair,entry in zip(self.copy_buttons,self.copy_entries):
@@ -246,6 +274,8 @@ class ProductionMixin:
         self.fixed_orientation_label.grid() if fixed_orientation else self.fixed_orientation_label.grid_remove()
         self.paper_orientation_combo.grid_remove() if fixed_orientation else self.paper_orientation_combo.grid()
         self.booklet_exact_box.grid() if fixed else self.booklet_exact_box.grid_remove()
+        if repeat or fixed:
+            self.alignment_row.grid()
         if fixed:self._state(self.paper_orientation_combo,True)
         signature=tuple((p.uid,p.name) for p in self.photos)
         if signature!=self._repeat_source_signature:
@@ -268,6 +298,11 @@ class ProductionMixin:
     def read_layout(self, *, ignore_printer=False):
         mode=self.mode_var.get();repeat=mode=='Тираж';fixed=mode=='Буклет' and self.booklet_method_var.get()=='Точный размер страницы'
         layout=self._legacy_read_layout()
+        separate = self.separate_margins_var.get()
+        if separate:
+            layout = replace(layout, sheet_edges=EdgeInsets(*(self._number(v) for v in self.edge_vars)))
+        if mode == 'Буклет':
+            layout = replace(layout, inner_margin=self._number(self.inner_margin_var))
         key=self.paper_var.get();custom=self.paper_store.presets.get(key)
         if custom or fixed:
             if custom:w,h=custom.width,custom.height
@@ -302,12 +337,15 @@ class ProductionMixin:
                 layout=replace(layout,paper_width=binding['size'][0],paper_height=binding['size'][1],
                                driver_margins=binding['margins'] if hardware else None)
                 self.printer_hint_var.set(self.active_project.print_options.get('printer','')+
-                    (': '+' / '.join(f'{v:.2f}' for v in binding['margins'].values())+' мм' if binding['margins'] else ''))
+                    (': '+' / '.join(f'{v:.2f}' for v in layout.effective_margins.values())+' мм' if binding['margins'] else ''))
             elif hardware and self.layout is not None and self.layout.paper_id==layout.paper_id and self.layout.mode==layout.mode:
                 layout=replace(layout,paper_width=self.layout.paper_width,paper_height=self.layout.paper_height,
                                driver_margins=self.layout.driver_margins)
             else:self.printer_hint_var.set('')
-        self.margin_entry.configure(state='disabled' if self.printer_margins_var.get() else 'normal')
+        self._state(self.edge_toggle, True)
+        self._state(self.margin_entry, not separate)
+        self.edge_box.pack(fill='x') if separate else self.edge_box.pack_forget()
+        self.layout_advanced.update_header('Поля по сторонам' if separate else '')
         return layout
 
     def toggle_printer_margins(self):
@@ -365,7 +403,8 @@ class ProductionMixin:
 
     def refresh(self):
         self._legacy_refresh()
-        if not self.layout:return
+        self.draw_marks()
+        if not self.layout or self.inner_error.winfo_manager():return
         self.paper_combo._sync()
         if self.printer_margins_var.get():
             from .printer_settings import binding_matches
@@ -378,6 +417,16 @@ class ProductionMixin:
         factor=25.4 if self.unit_var.get()=='in' else 1
         shown=(values[0],) if len(set(values))==1 else values
         self.bleed_section.update_header(' / '.join(f'{v/factor:.3f}'.rstrip('0').rstrip('.') or '0' for v in shown)+(' in' if factor!=1 else ' мм'))
+        if layout.mode in ('exact','cells'):
+            cell = layout.cells(limit=1)[0]
+            factor = 25.4 if self.unit_var.get()=='in' else 1
+            units = 'in' if factor!=1 else self.display_text('мм')
+            cols,rows = layout.exact_grid()[:2] if layout.mode=='exact' else (round((layout.paper_width-layout.effective_margins.left-layout.effective_margins.right+layout.gap)/(cell.width+layout.gap)),0)
+            rows = rows or layout.count//max(1,cols)
+            parts.append(f'{cols} × {rows}  ·  {cell.width/factor:.5g} × {cell.height/factor:.5g} {units}')
+            inset = layout.effective_trim_inset
+            if inset:
+                parts.append(self.display_text('После реза')+f'  {(cell.width-2*inset)/factor:.5g} × {(cell.height-2*inset)/factor:.5g} {units}')
         if layout.mode=='repeat':
             cols,rows,*_=layout.exact_grid();qty=layout.repeat_quantity or layout.count;sheets=math.ceil(qty/layout.count);sides=sheets*(2 if layout.duplex else 1);remainder=qty%layout.count
             parts.append(f'Сетка {cols} × {rows} · вместимость {layout.count}\n{qty} изделий · {sheets} листов · {sides} сторон\nПоследний лист: {remainder or layout.count} изделий')
@@ -387,11 +436,10 @@ class ProductionMixin:
             w,h=layout.booklet_page_size;capacity=math.prod(spread_grid(layout)[:2])
             parts.append(f'Разворот {2*w:g} × {h:g} мм · доступно {capacity}\n{layout.booklet_copies} экземпляров на стороне')
         if layout.duplex:parts.append('Переворот: '+('короткий край' if layout.binding_edge=='short' else 'длинный край'))
-        from .vector_pdf import pdf_export_notices
-        notices=pdf_export_notices(self.photos,self.correction)
-        parts.extend(notices[:2])
+        if any(p.pdf_page is not None for p in self.photos):
+            from .vector_pdf import pdf_export_notices
+            parts.extend(pdf_export_notices(self.photos,self.correction)[:2])
         if any(layout.bleed.values()):
-            from .vector_pdf import bleed_shortfalls
             from .production_geometry import placements
             unique=set()
             sides=(0,1) if layout.duplex else (self.page,)
@@ -399,11 +447,13 @@ class ProductionMixin:
                 for item in placements(self.photos,layout,side):
                     p=item.photo
                     if p.pdf_page is not None and p.uid not in unique:
+                        from .vector_pdf import bleed_shortfalls
                         unique.add(p.uid)
                         missing=[f'{side}: {value:.2f} мм' for side,value in zip(('слева','сверху','справа','снизу'),bleed_shortfalls(p,item.reference or item.trim,item.paint,item.autorotate,layout.paper_height,item.source_box)) if value>.01]
                         if missing:parts.append(p.name+' · не хватает вылета '+', '.join(missing))
             if any(p.pdf_page is None and p.mode=='fill' for p in self.photos):parts.append('Растр заполняет область вылета; размер после реза сохранён.')
         self.production_hint_var.set('\n'.join(parts))
+        self.production_hint.grid() if parts else self.production_hint.grid_remove()
         self.setup_paper_captions()
 
     def _paper_snapshot_before_change(self,identifier,new_size=None):

@@ -40,7 +40,7 @@ class CapsuleButton(tk.Canvas):
         super().__init__(master, width=requested, height=height, highlightthickness=0, bd=0, takefocus=True, **kwargs)
         self._image = None
         self._redraw_job = None
-        self.bind("<Configure>", lambda event: self.redraw())
+        self.bind("<Configure>", self._queue_redraw)
         self.bind("<Expose>", self._queue_redraw)
         self.bind("<Map>", self._queue_redraw)
         self.bind("<Destroy>", self._cancel_redraw, add=True)
@@ -58,6 +58,8 @@ class CapsuleButton(tk.Canvas):
         return "break"
 
     def _queue_redraw(self, event=None):
+        if event and event.type in (tk.EventType.Expose,tk.EventType.Map) and self.find_withtag('capsule'):
+            return  # Tk retains the canvas items when another window uncovers us.
         if self._redraw_job is None:
             self._redraw_job = self.after_idle(self._finish_redraw)
 
@@ -138,13 +140,14 @@ class CapsuleButton(tk.Canvas):
         try:
             background = self.master.cget("background")
         except tk.TclError:
-            background = "#faf8fa"
+            background = "#ffffff"
         super().configure(background=background)
         accent = self.style_name == "Accent.TButton"
         chosen = self.style_name == "Chosen.TButton"
-        fill = PINK if accent else "#f8d8e4" if chosen else "#ffffff"
-        outline = PINK if accent else "#d3cfd5"
-        foreground = "white" if accent else "#9b2454" if self.style_name == "Section.TButton" else "#24242c"
+        tool = self.style_name == "Tool.TButton"
+        fill = PINK if accent else "#FFE5EE" if chosen else "#E7EDF7" if tool else "#F8F9FC"
+        outline = PINK if accent or chosen else "#C3D0E3" if tool else "#DFE3EA"
+        foreground = "white" if accent else "#9E174D" if chosen else "#314D74" if tool else "#181A21"
         if not self.enabled:
             fill, outline, foreground = ("#edb9cb", "#edb9cb", "#fff5f9") if accent else ("#f4f2f4", "#e0dce1", "#a5a0a8")
         elif self.hover or self.pressed:
@@ -152,20 +155,23 @@ class CapsuleButton(tk.Canvas):
         scale = 3
         image = Image.new("RGB", (w * scale, h * scale), background)
         draw = ImageDraw.Draw(image)
-        draw.rounded_rectangle((1, 1, w * scale - 2, h * scale - 2), radius=(h * scale - 2) / 2,
+        draw.rounded_rectangle((1, 1, w * scale - 2, h * scale - 2), radius=min(7 * scale,(h * scale - 2) / 2),
                                fill=fill, outline=outline, width=scale)
         if self.focus_get() == self and self.enabled:
             draw.rounded_rectangle((4 * scale, 4 * scale, (w - 4) * scale, (h - 4) * scale),
                                    radius=max(1, (h - 8) * scale / 2), outline="#a82258", width=scale)
         self._image = ImageTk.PhotoImage(image.resize((w, h), Image.Resampling.LANCZOS))
         self.delete("all")
-        self.create_image(0, 0, image=self._image, anchor="nw")
+        self.create_image(0, 0, image=self._image, anchor="nw", tags='capsule')
         label = self.text if getattr(self, "_literal_text", False) else ui_text(self, self.text)
         font = self.label_font
         if self.style_name == "Section.TButton":
             font = tkfont.Font(self, family="Segoe UI", size=10, weight="bold")
-        if font.measure(label) > w - 12:
-            font = ("Segoe UI", max(7, round(10 * (w - 12) / max(1, font.measure(label)))))
+        available = w - (58 if hasattr(self, "draw_outline_icon") else 12)
+        ratio = min(1, available/max(1, font.measure(label)), (h-3)/font.metrics("linespace"))
+        if ratio < 1:
+            font = ("Segoe UI", -max(11, int(self.winfo_fpixels("10p") * ratio)),
+                    "bold" if self.style_name == "Section.TButton" else "normal")
         if hasattr(self, "values"):
             metric = tkfont.Font(self, font=font)
             if metric.measure(label) > w - 12:
@@ -233,15 +239,24 @@ class RoundedCombo(CapsuleButton):
         popup.configure(bg="#bcb4c1")
         popup_font = tkfont.Font(self, family="Segoe UI", size=11)
         width = min(self.winfo_screenwidth()-20, max(self.winfo_width(), *(popup_font.measure(self.popup_value(v))+28 for v in self.values))) if self.values else self.winfo_width()
-        popup.geometry(f"{width}x{min(9, len(self.values)) * 27 + 4}+{min(self.winfo_rootx(), self.winfo_screenwidth()-width-5)}+{self.winfo_rooty() + self.winfo_height()}")
+        height = min(9, len(self.values)) * (popup_font.metrics('linespace') + 3) + 4
+        y = self.winfo_rooty() + self.winfo_height()
+        if y + height > self.winfo_screenheight() - 40:
+            y = max(0, self.winfo_rooty() - height)
+        popup.geometry(f"{width}x{height}+{min(self.winfo_rootx(), self.winfo_screenwidth()-width-5)}+{y}")
         box = self.listbox = tk.Listbox(popup, font=("Segoe UI", 11), bd=0, highlightthickness=0,
-                                       activestyle="none", selectbackground="#f8d8e4", selectforeground="#24242c")
+                                       activestyle="none", selectbackground="#FFE5EE", selectforeground="#181A21")
+        if any(popup_font.measure(self.popup_value(v)) + 8 > width for v in self.values):
+            horizontal = ttk.Scrollbar(popup, orient="horizontal", command=box.xview)
+            horizontal.pack(side="bottom", fill="x")
+            box.configure(xscrollcommand=horizontal.set)
         box.pack(fill="both", expand=True, padx=1, pady=1)
         for value in self.values:
             box.insert("end", self.popup_value(value))
         if self.current() >= 0:
             box.selection_set(self.current())
             box.activate(self.current())
+            box.see(self.current())
         box.focus_set()
         popup.grab_set()
         box.bind("<ButtonRelease-1>", self.choose)
@@ -290,6 +305,9 @@ class FoldSection(ttk.Frame):
     def set_open(self, opened):
         self.opened = opened
         if opened:
+            if getattr(self, 'on_first_open', None):
+                self.on_first_open()
+                self.on_first_open = None
             self.body.pack(fill="x")
         else:
             self.body.pack_forget()
@@ -330,13 +348,13 @@ class CheckMark(CapsuleButton):
         if w < 2:
             return
         self.delete("all")
-        bg = "#faf8fa"
+        bg = "#ffffff"
         super(CapsuleButton, self).configure(background=bg)
         checked = self.variable.get()
         box=max(16,min(24,self.label_font.metrics('linespace')-2))
         tx=box+12
         label=self.create_text(tx,5,text=ui_text(self,self.text),anchor='nw',width=max(20,w-tx-5),font=self.label_font,
-                               fill="#24242c" if self.enabled else "#a5a0a8",tags='check_label')
+                               fill="#181A21" if self.enabled else "#a5a0a8",tags='check_label')
         bounds=self.bbox(label)
         needed=max(30,box+10,bounds[3]+5)
         if int(float(self.cget('height')))!=needed:tk.Canvas.configure(self,height=needed)
@@ -365,15 +383,26 @@ class LockButton(CapsuleButton):
         w,h=self.winfo_width(),self.winfo_height()
         if w<2 or h<2:return
         f=min(w,h)/28;x=w/2;y=h/2
-        color='#9b2454' if self.variable.get() else '#737782'
+        color='#181A21' if self.variable.get() else '#737782'
         self.create_rectangle(x-6*f,y-1*f,x+6*f,y+8*f,outline=color,width=max(1,1.4*f),tags='lock_icon')
-        dx=0 if self.variable.get() else 4*f
+        dx=0 if self.variable.get() else 8*f
         self.create_arc(x-4*f+dx,y-9*f,x+4*f+dx,y+3*f,start=0,extent=180,style='arc',outline=color,width=max(1,1.4*f),tags='lock_icon')
+        if not self.variable.get():
+            self.create_line(x+4*f,y-3*f,x+4*f,y-f,fill=color,width=max(1,1.4*f),tags='lock_icon')
         if self.variable.get():
             for side in (-1,1):self.create_line(x+side*4*f,y-3*f,x+side*4*f,y-f,fill=color,width=max(1,1.4*f),tags='lock_icon')
 
     def _destroy_lock(self,event):
         if event.widget==self:self.variable.trace_remove('write',self._lock_trace)
+
+
+def physical_text(mm, english=False, inches=False):
+    """Format physical values only; never feed the rounded presentation back."""
+    if abs(mm-round(mm)) <= .0002 and mm>=1:
+        mm = round(mm)
+    value = mm/25.4 if inches else mm
+    text = f"{value:.12g}"
+    return text if english else text.replace(".",",")
 
 
 class NumberSpin(ttk.Spinbox):
@@ -432,9 +461,11 @@ class NumberSpin(ttk.Spinbox):
         self._unit_sync = True
         try:
             text = self.variable.get()
-            if self.use_units and self.unit_context.unit_var.get() == "in":
+            if self.use_units:
                 try:
-                    text = f"{float(text.replace(',', '.')) / 25.4:.12g}"
+                    text = physical_text(float(text.replace(",",".")),
+                                         self.unit_context.language_var.get()=="English",
+                                         self.unit_context.unit_var.get()=="in")
                 except ValueError:
                     pass
             self.unit_display.set(text)
@@ -471,11 +502,42 @@ class NumberSpin(ttk.Spinbox):
             self.unit_display.trace_remove("write", self._unit_trace)
 
 
+class SliderValue(ttk.Entry):
+    """Edit a temporary string. Only commit validated numbers on Enter or blur."""
+    def __init__(self,parent,**kwargs):
+        self.current = ""
+        super().__init__(parent,width=7,justify="right",**kwargs)
+        self._l10n_skip = True
+        self.bind("<FocusIn>",lambda e:self.selection_range(0,"end"))
+        self.bind("<FocusOut>",self.commit)
+        self.bind("<Return>",self.commit)
+        self.bind("<Escape>",lambda e:self.display(self.current))
+        for key,direction in (("Up",1),("Down",-1)):
+            self.bind("<"+key+">",lambda e,d=direction:self.track.nudge(d))
+
+    def display(self,value):
+        if self.current == value and self.get()==value:
+            return
+        self.current = value
+        self.delete(0,"end")
+        self.insert(0,value)
+
+    def commit(self,event):
+        try:
+            number = float(self.get().replace("EV","").replace(",",".").replace("−","-"))
+            if math.isfinite(number):
+                self.track.set(number)
+        except ValueError:
+            pass
+        self.display(self.current)
+
+
+
 class GradientTrack(tk.Canvas):
     """Color track with the same values/steps as TickScale; keyboard operable."""
     def __init__(self, master, variable, start, end, step, command, colors):
-        super().__init__(master, height=22, width=180, bg="#faf8fa", bd=0,
-                         highlightthickness=1, highlightbackground="#faf8fa", highlightcolor="#a82258", takefocus=True)
+        super().__init__(master, height=22, width=180, bg="#ffffff", bd=0,
+                         highlightthickness=1, highlightbackground="#ffffff", highlightcolor="#a82258", takefocus=True)
         self.variable, self.start, self.end, self.step_size = variable, start, end, step
         self.command, self.colors, self.hover = command, colors, False
         self._image = None
@@ -518,21 +580,27 @@ class GradientTrack(tk.Canvas):
     def draw(self,*_):
         width=max(2,self.winfo_width()-18)
         if width<3:return
-        image=Image.new('RGB',(width,6))
+        if self._image is None or self._image.width() != width:
+            self._image = self._gradient_image(width)
+        self.delete('all')
+        self.create_image(9,9,image=self._image,anchor='nw',tags='gradient')
+        zero=9+(getattr(self,'neutral',max(self.start,0))-self.start)/(self.end-self.start)*width
+        self.create_line(zero,5,zero,17,fill='#6b5561',tags='neutral_mark')
+        x=9+(self.get()-self.start)/(self.end-self.start)*width
+        self.create_line(zero,11,x,11,fill=PINK,width=4)
+        r=8 if self.hover else 7
+        self.create_oval(x-r,11-r,x+r,11+r,fill=PINK,outline='white',width=2,tags='thumb')
+
+    def _gradient_image(self, width):
+        pixels = bytearray()
         colors=[tuple(int(c[i:i+2],16) for i in (1,3,5)) for c in self.colors]
         for x in range(width):
             position=x/(width-1)*(len(colors)-1)
             index=min(len(colors)-2,int(position)); t=position-index
             rgb=tuple(round(a+(b-a)*t) for a,b in zip(colors[index],colors[index+1]))
-            for y in range(6): image.putpixel((x,y),rgb)
-        self._image=ImageTk.PhotoImage(image,master=self)
-        self.delete('all')
-        self.create_image(9,8,image=self._image,anchor='nw',tags='gradient')
-        zero=9+(0-self.start)/(self.end-self.start)*width
-        self.create_line(zero,5,zero,17,fill='#6b5561',tags='neutral_mark')
-        x=9+(self.get()-self.start)/(self.end-self.start)*width
-        r=7 if self.hover else 6
-        self.create_oval(x-r,11-r,x+r,11+r,fill='#a82258',outline='white',width=2,tags='thumb')
+            pixels.extend(rgb)
+        image = Image.frombytes('RGB', (width, 4), bytes(pixels) * 4)
+        return ImageTk.PhotoImage(image,master=self)
 
 
 class TickScale(ttk.Frame):
@@ -549,7 +617,8 @@ class TickScale(ttk.Frame):
                               troughcolor="#d9d4dd", background="#e7437c",
                               activebackground="#c93167", relief="flat", sliderrelief="flat", command=self._changed)
         self.scale.pack(fill="x", expand=True)
-        self.ticks = tk.Canvas(self, height=16 if compact else 20, highlightthickness=0, bg="#faf8fa")
+        self.ticks = tk.Canvas(self, height=max(16 if compact else 20, round(self.winfo_fpixels('9p')) + 6),
+                               highlightthickness=0, bg="#ffffff")
         self.ticks.pack(fill="x")
         self.ticks.bind("<Configure>", lambda event: self.draw_ticks())
         self.scale.bind("<Double-Button-1>", lambda event: self.reset())
@@ -579,7 +648,7 @@ class TickScale(ttk.Frame):
         # External entry edits also move the Scale. Do not rewrite their text
         # (e.g. the intermediate '-12,') when its numeric value is unchanged.
         if current != number:
-            self.variable.set(text)
+            self.variable.set(number if isinstance(self.variable,tk.DoubleVar) else text)
         self.command(text)
 
     def reset(self):
@@ -598,7 +667,10 @@ class TickScale(ttk.Frame):
             if (self.compact and (i in (0,count) or abs(self.start+i*self.tick)<1e-8)) or (not self.compact and (i % stride == 0 or i == count)):
                 value = self.start + i * self.tick
                 text = f"{value:g}".replace(".", ",")
-                self.ticks.create_text(x, 11, text=text, font=("Segoe UI", 8, "bold") if abs(value)<1e-8 else ("Segoe UI", 7), fill="#654653" if abs(value)<1e-8 else "#82798a")
+                anchor = "nw" if i == 0 else "ne" if i == count else "n"
+                self.ticks.create_text(1 if i == 0 else width - 1 if i == count else x, 5, anchor=anchor,
+                                       text=text, font=("Segoe UI", 8, "bold") if abs(value)<1e-8 else ("Segoe UI", 7),
+                                       fill="#654653" if abs(value)<1e-8 else "#82798a")
 
 
 class ToolTip:

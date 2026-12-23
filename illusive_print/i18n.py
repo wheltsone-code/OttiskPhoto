@@ -8,6 +8,14 @@ from tkinter import ttk, filedialog as native_files, messagebox as native_messag
 
 
 EN = {
+    'Фото':'Photo', 'Поле у корешка: от 0 до ':'Inner margin: between 0 and ',
+    'Поле у корешка':'Inner margin', '(не включая).':'(exclusive).',
+    'Поля и размещение':'Margins and placement', 'Поля по сторонам':'Separate margins',
+    'Выберите фото в списке или на листе':'Select a photo in the list or on the sheet',
+    'Действует своя кривая':'Using individual curve', 'Действует общая кривая':'Using shared curve',
+    'Все фото':'All photos', 'Вывод · ppi':'Output · ppi', 'Метки реза и сгиба':'Cut marks and folds',
+    ' · сгиб':' · fold', ' · центр':' · center', 'метки и линии':'marks and lines',
+    'Проверьте поля листа.':'Check sheet margins.',
     'Только лицевые стороны':'Front sides only',
     'Только оборотные стороны':'Back sides only',
     'Обороты в обратном порядке':'Back sides in reverse order',
@@ -138,7 +146,11 @@ EN = {
     'Не удалось заменить PDF. Возможно, он открыт в другой программе или папка недоступна для записи':
         'Could not replace the PDF. It may be open in another application, or the folder may not be writable',
     "Оттиск Фото": "Ottisk Photo", "Русский": "Русский",
-    "Разделить лист": "Divide sheet", "Задать размер фото": "Set photo size", "Фото с рамкой": "Framed photo",
+    "Разделить лист": "Divide sheet", "Задать размер фото": "Set photo size", "Фотокарточки": "Photo Cards",
+    "Экспозиция": "Exposure", "Чёрные": "Blacks", "Тени": "Shadows", "Белые": "Whites",
+    "Светлые участки": "Highlights", "Кривые": "Curves",
+    "При управлении цветом принтером выберите в драйвере «Согласование с драйвером» или ICM. «Нет» используйте только при преобразовании через выходной ICC в программе.":
+        "For printer-managed color, choose Driver Matching or ICM. Select None only when the app uses an output ICC profile.",
     "Раскладка": "Layout", "Бумага": "Paper", "Ориентация": "Orientation", "Книжная": "Portrait", "Альбомная": "Landscape",
     "Книжная / Альбомная": "Portrait / Landscape", "книжная": "portrait", "альбомная": "landscape",
     "Свой размер": "Custom size", "Свой шаблон": "Custom template", "Размер фото": "Photo size",
@@ -148,7 +160,8 @@ EN = {
     "Сохранять позиции на всех листах": "Keep positions on all sheets", "Авто": "Auto", "Рядом": "Side by side", "Стопкой": "Stacked",
     "Слева": "Left", "Справа": "Right", "Сверху": "Top", "Снизу": "Bottom",
     "По центру горизонтали": "Centre horizontally", "По центру вертикали": "Centre vertically",
-    "Выбранное фото": "Selected photo", "Обрезать до краёв": "Crop to edges", "Фото целиком": "Fit entire photo",
+    "Выбранное фото": "Selected photo", "Обрезать до краёв": "Crop to edges", "Обрезать": "Crop", "Фото целиком": "Fit entire photo",
+    "Применить ко всем": "Apply to all", "Размер из PDF": "PDF page size",
     "Сбросить кадр": "Reset crop", "Увеличить фото": "Enlarge photo", "Уменьшить фото до 100%": "Reduce photo to 100%",
     "Применить кадрирование ко всем": "Apply crop mode to all", "Лист по размеру карточки": "Sheet to card size",
     "Вписать лист": "Fit sheet", "Цвет": "Colour", "Для всех фото": "For all photos", "Для выбранного фото": "For selected photo",
@@ -317,13 +330,20 @@ def save_preferences(language, units, photos_per_sheet=None):
     temporary.replace(path)
 
 
+EN.update({"Файлы":"Files","Добавить файлы":"Add files","Настройки":"Settings","Макет":"Layout",
+           "Метки":"Marks","Коррекция":"Adjustments","Сбросить кривые":"Reset curves",
+           "Учитывать поля принтера":"Respect printer margins",
+           "Выберите фотографию на листе или в списке файлов":"Select a photo on the sheet or in the file list"})
+_EN_PATTERN = re.compile("|".join(re.escape(k) for k in sorted(EN, key=len, reverse=True)))
+
+
 def translate(text, language="ru", units="mm"):
-    text = str(text)
+    text = str(text).replace("Фото с рамкой", "Фотокарточки")
     if language == "en":
         text = re.sub(r'^Выбрано: (\d+) фото$',r'Selected: \1 photos',text)
         # One substitution pass prevents a shorter key from re-translating
         # fragments of an already translated long phrase.
-        text = re.sub("|".join(re.escape(k) for k in sorted(EN, key=len, reverse=True)), lambda m: EN[m[0]], text)
+        text = _EN_PATTERN.sub(lambda m: EN[m[0]], text)
     if units == "in" and not (" / " in text and " in" in text):
         text = re.sub(r"(от|between) (\d+(?:[.,]\d+)?) (до|and) (\d+(?:[.,]\d+)?) (мм|mm)",
                       lambda m: f"{m[1]} {float(m[2].replace(',', '.'))/25.4:.6g} {m[3]} {float(m[4].replace(',', '.'))/25.4:.6g} in", text)

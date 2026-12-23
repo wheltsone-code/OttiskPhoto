@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+from pathlib import PurePath
 
 
 a = Analysis(
@@ -15,6 +16,20 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# The one-file bootloader writes each data file before starting Python.
+# Windows x64, Tcl 8.6: keep native DnD, encodings and both UI locales.
+def desktop_data(name):
+    parts = PurePath(name).parts
+    if parts[:2] == ('tkinterdnd2', 'tkdnd'):
+        return parts[2] == 'win-x64'
+    if parts[:2] == ('_tcl_data', 'tzdata'):
+        return False  # No Tcl named-zone clock operations in the desktop app.
+    if parts[0] in ('_tcl_data', '_tk_data') and parts[1] == 'msgs':
+        return parts[-1].split('.')[0].split('_')[0] in ('en', 'ru')
+    return True
+
+
+a.datas = [item for item in a.datas if desktop_data(item[0])]
 pyz = PYZ(a.pure)
 
 exe = EXE(

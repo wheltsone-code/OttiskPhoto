@@ -12,6 +12,7 @@ from PIL import Image, ImageTk, ImageOps
 from .i18n import localize_tree, messagebox
 from .projects import Project, PROJECT_FIELDS, SessionStore, project_data
 from .preview import PreviewRenderer, load_preview_source
+from .color_management import for_display
 from .resources import memory_snapshot, MiB
 from .widgets import CapsuleButton, RoundedCombo, FoldSection, CheckMark, LockButton, TickScale
 
@@ -95,10 +96,6 @@ class WorkspaceMixin:
         self._tab_drag = None
         self._tab_caption_key = None
         self._session_store = SessionStore()
-        try: previous = self._session_store.load()
-        except (OSError, ValueError, KeyError, TypeError) as error:
-            previous = None
-            self.status_var.set('Не удалось восстановить сессию / Could not restore session: '+str(error))
         self._session_writer = SessionWriter(self._session_store)
         self._project_variables = {key: value for key, value in vars(self).items()
             if isinstance(value, tk.Variable) and key not in ('language_var', 'unit_var')}
@@ -125,21 +122,56 @@ class WorkspaceMixin:
         self.root.protocol('WM_DELETE_WINDOW', self.close_workspace)
         self._output_poll_job = self.root.after(80, self.poll_output)
         self._autosave_job = self.root.after(1500, self.autosave_session)
-        self._recovering=bool(previous and not previous[2] and any(p.photos for p in previous[0]))
+        self._recovering = self._session_store.path.exists()
+        self._recovery_job = None
         if self._recovering:
-            self.root.after(150, lambda: self.offer_session(previous))
+            results = queue.SimpleQueue()
+            store = self._session_store
+            def read_session():
+                try:
+                    results.put(store.load(recovery_only=True))
+                except Exception as error:
+                    results.put(error)
+            threading.Thread(target=read_session, daemon=True, name='OttiskRecovery').start()
+            def check_session():
+                if results.empty():
+                    self._recovery_job = self.root.after(50, check_session)
+                    return
+                self._recovery_job = None
+                previous = results.get()
+                if isinstance(previous, Exception):
+                    self.status_var.set('Не удалось восстановить сессию / Could not restore session: '+str(previous))
+                elif previous and any(p.photos for p in previous[0]):
+                    self.offer_session(previous, preserve_current=True)
+                self._recovering = False
+            self._recovery_job = self.root.after(150, check_session)
 
     def _build_project_tabs(self):
         strip = self.tab_strip = ttk.Frame(self.root, padding=(10, 0, 10, 5))
         strip.grid(row=1, column=0, sticky='ew'); strip.columnconfigure(0, weight=1)
-        self.tab_canvas = tk.Canvas(strip, height=32, bg='#faf8fa', highlightthickness=0)
+        self.tab_canvas = tk.Canvas(strip, height=32, bg='#ffffff', highlightthickness=0)
         self.tab_canvas.grid(row=0, column=0, sticky='ew')
+        self.tab_arrows = ttk.Frame(strip)
+        for step,sign in ((-1,"‹"),(1,"›")):
+            CapsuleButton(self.tab_arrows,text=sign,width=3,height=28,
+                          command=lambda d=step:self.tab_canvas.xview_scroll(d,"pages")).pack(side="left")
+        def fit_tabs(event=None):
+            bounds = self.tab_canvas.bbox("all")
+            if not bounds:
+                return
+            self.tab_canvas.configure(scrollregion=bounds)
+            if bounds[2] > strip.winfo_width()-20:
+                self.tab_arrows.grid(row=0,column=1)
+            else:
+                self.tab_arrows.grid_remove()
+                self.tab_canvas.xview_moveto(0)
+        strip.bind("<Configure>",fit_tabs)
         self.tab_inner = ttk.Frame(self.tab_canvas)
         self.tab_canvas.create_window((0, 0), window=self.tab_inner, anchor='nw')
-        self.tab_inner.bind('<Configure>', lambda e: self.tab_canvas.configure(scrollregion=self.tab_canvas.bbox('all')))
+        self.tab_inner.bind('<Configure>',fit_tabs)
         self.tab_canvas.bind('<MouseWheel>', lambda e: self.tab_canvas.xview_scroll(-1 if e.delta>0 else 1, 'units'))
-        self.queue_button = CapsuleButton(strip, text='Очередь', width=14, height=28, command=self.show_output_queue)
-        self.queue_button.grid(row=0, column=1, padx=(8,0))
+        self.queue_button = CapsuleButton(self.top_bar, text='Очередь', width=14, height=28, command=self.show_output_queue)
+        self.queue_button.pack(side='right',padx=8)
         if self.explorer_drop:
             from .file_drop import ExplorerDrop
             self.tab_drop = ExplorerDrop(self.root, self.drop_on_tabs, register_root=False)
@@ -150,6 +182,7 @@ class WorkspaceMixin:
         project = self.active_project
         project.photos = self.photos
         project.settings = {k: v.get() for k, v in self._project_variables.items()}
+        project.settings['_inspector'] = (self.tool_tab,self.color_tab,dict(self.tool_scroll),self.scope_override)
         project.settings['_sections'] = {k: v.opened for k,v in vars(self).items() if isinstance(v, FoldSection)}
         try:project.settings['_scroll'] = [self.library_canvas.yview()[0], self.settings_canvas.yview()[0]]
         except tk.TclError:pass  # Root Destroy runs after its child canvases.
@@ -162,6 +195,7 @@ class WorkspaceMixin:
         if self._curves_editor:
             self._curves_editor.window.destroy()
             self._curves_editor = None
+        self.preview_before = False
         self.capture_project()
         self.cancel_async_preview()
         if self._refresh_job:
@@ -185,6 +219,8 @@ class WorkspaceMixin:
             for key in PROJECT_FIELDS:
                 if key in project.state: setattr(self, key, project.state[key])
                 elif key in self._empty_project.state: setattr(self, key, deepcopy(self._empty_project.state[key]))
+            for mode, defaults in self._factory_settings.items():
+                self._mode_settings[mode] = {**defaults, **self._mode_settings.get(mode, {})}
             with quiet_variables(self._project_variables.values()):
                 changed_variables=set()
                 for key, var in self._project_variables.items():
@@ -202,6 +238,8 @@ class WorkspaceMixin:
             self.repeat_front_combo.values=tuple(self._repeat_sources)
             self.repeat_back_combo.values=('Пустой оборот',*self._repeat_sources)
             self._rebuild_project_library()
+            tab,self.color_tab,scrolls,self.scope_override = project.settings.get('_inspector',(0,0,{},None))
+            self.tool_scroll = dict(scrolls)
             self.refresh()
             for key, opened in project.settings.get('_sections', {}).items():
                 section = getattr(self, key, None)
@@ -215,6 +253,7 @@ class WorkspaceMixin:
                 if hasattr(widget, '_update_translation'):widget._update_translation()
                 for child in widget.winfo_children(): sync(child)
             sync(self.root)
+            self.show_tool(tab,restore=True)
             scroll = project.settings.get('_scroll', (0, 0))
             self.library_canvas.yview_moveto(scroll[0]); self.settings_canvas.yview_moveto(scroll[1])
         finally: self._project_switching = False
@@ -233,7 +272,7 @@ class WorkspaceMixin:
     def thumbnail_key(photo):
         try: stat = photo.path.stat(); identity = (stat.st_mtime_ns, stat.st_size)
         except OSError: identity = (0, 0)
-        return (str(photo.path), photo.source_page, *identity)
+        return (str(photo.path), photo.source_page, photo.profile_policy, *identity)
 
     def _rebuild_project_library(self):
         keys=tuple(self.thumbnail_key(p) for p in self.photos)
@@ -257,7 +296,8 @@ class WorkspaceMixin:
             if thumb is None:
                 try: thumb = ImageOps.contain(load_preview_source(photo), (90,72), Image.Resampling.LANCZOS)
                 except (OSError, ValueError): thumb = Image.new('RGB', (90,72), '#ded9df')
-            image = ImageTk.PhotoImage(thumb, master=self.root)
+                self.remember_thumbnail(photo,thumb)
+            image = ImageTk.PhotoImage(for_display(thumb), master=self.root)
             self.thumbnail_images.append(image); self._add_thumbnail(index, image)
         if self.photos: self.empty_label.pack_forget()
         else: self.empty_label.pack(fill='x')
@@ -338,11 +378,28 @@ class WorkspaceMixin:
             tab.bind('<Double-Button-1>', lambda e,p=project:self.rename_project(p))
             tab.bind('<Button-3>', lambda e,p=project:self.tab_menu(p,e))
             if hasattr(self,'tab_drop'): self.tab_drop.register(tab)
+            from .widgets import ToolTip
+            ToolTip(tab,lambda p=project:p.name)
             self.tab_widgets.append((project,tab))
         self.new_project_button = CapsuleButton(self.tab_inner, text='+', width=2, height=30,
             command=self.new_project)
         self.new_project_button.pack(side='left', padx=(0,4))
         if hasattr(self,'tab_drop'):self.tab_drop.register(self.new_project_button)
+        if getattr(self, '_tab_reveal_job', None):
+            self.root.after_cancel(self._tab_reveal_job)
+        def reveal():
+            self._tab_reveal_job = None
+            if self._closing:
+                return
+            width = max(1,self.tab_inner.winfo_reqwidth())
+            left = self.tab_canvas.canvasx(0)
+            for p,widget in self.tab_widgets:
+                if p is self.active_project:
+                    x = widget.winfo_x()
+                    end = x+widget.winfo_width()+40
+                    if x<left or end>left+self.tab_canvas.winfo_width():
+                        self.tab_canvas.xview_moveto(max(0,min(x,end-self.tab_canvas.winfo_width()))/width)
+        self._tab_reveal_job = self.root.after_idle(reveal)
 
     def _tab_click_release(self, project, event):
         if self._tab_drag and not self._tab_drag[2] and event.x >= event.widget.winfo_width()-30:
@@ -389,11 +446,15 @@ class WorkspaceMixin:
                 if settings.get('paper')==identifier:
                     settings.update(paper='Свой размер',paper_w=repr(preset.width),paper_h=repr(preset.height))
 
-    def offer_session(self, previous):
+    def offer_session(self, previous, preserve_current=False):
         if self._closing: return
         try:
             if messagebox.askyesno('Восстановление сессии', 'Восстановить проекты после незавершённого сеанса?', parent=self.root):
-                self.restore_session(previous)
+                if preserve_current and (len(self.projects) > 1 or self.photos or getattr(self, '_import_jobs', None)):
+                    self.projects.extend(previous[0])
+                    self.render_project_tabs()
+                else:
+                    self.restore_session(previous)
         finally:self._recovering=False
 
     def restore_session(self, previous=None):
@@ -434,7 +495,7 @@ class WorkspaceMixin:
         except (OSError,ValueError,TypeError):pass
         self.output_manager.close()
         for job in getattr(self,'_import_jobs',[]):job['cancel'].set()
-        for key in ('_autosave_job','_output_poll_job','_import_poll_job'):
+        for key in ('_autosave_job','_output_poll_job','_import_poll_job','_recovery_job','_tab_reveal_job'):
             job=getattr(self,key,None)
             if job:self.root.after_cancel(job);setattr(self,key,None)
         self._session_writer.thread.join(timeout=2)

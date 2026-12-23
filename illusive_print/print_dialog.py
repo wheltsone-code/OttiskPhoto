@@ -57,14 +57,9 @@ class PrintDialog:
         self.summary_var = tk.StringVar()
         self.problem_var = tk.StringVar()
         self.progress_var = tk.StringVar()
-        try:
-            printers = self.backend.printers()
-            printer_error = ""
-        except Exception as error:
-            printers, printer_error = [], str(error)
         for row, label in enumerate(("Принтер", "Разрешение вывода", "Объём печати", "Управление цветом")):
             ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", padx=(0, 10), pady=4)
-        self.printer_combo = RoundedCombo(box, self.printer_var, printers, width=34)
+        self.printer_combo = RoundedCombo(box, self.printer_var, (), width=34)
         self.printer_combo.grid(row=0, column=1, sticky="ew")
         self.ppi_combo = RoundedCombo(box, self.ppi_var, ("300", "600"), width=34)
         self.ppi_combo.grid(row=1, column=1, sticky="ew")
@@ -80,8 +75,7 @@ class PrintDialog:
         self.properties_button.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(7, 5))
         self.icc_box = ttk.Frame(box)
         self.icc_box.grid(row=5, column=0, columnspan=2, sticky="ew")
-        profiles = installed_profiles()
-        self.profile_paths = {f"{p.name} · {p.parent}": p for p in profiles}
+        self.profile_paths = {}
         self.profile_combo = RoundedCombo(self.icc_box, self.icc_var, tuple(self.profile_paths), width=42)
         self.profile_combo.pack(fill="x", pady=3)
         CapsuleButton(self.icc_box, text="Выбрать ICC из файла…", command=self.choose_profile).pack(fill="x")
@@ -129,21 +123,15 @@ class PrintDialog:
         self.ppi_var.trace_add("write", self.update_summary)
         self._side_scope = self.current in ('fronts', 'backs', 'backs_reverse')
         self.scope_var.trace_add("write", self.scope_changed)
-        if printers:
-            default = self.backend.default()
-            previous = options.get('printer', default)
-            self.printer_var.set(previous if previous in printers else printers[0])
-            saved = options.get('devmode')
-            if saved and self.printer_var.get()==options.get('printer') and not isinstance(self.backend,WindowsPrinter):
-                from .windows_print import restore_devmode
-                try:
-                    self.settings=restore_devmode(saved,self.settings)
-                    self.inspect_current()
-                except (ValueError,TypeError,AttributeError):pass
-            self.color_var.set(options.get('colour',PRINTER_COLOR))
-            if options.get('icc'):self.icc_var.set(options['icc'])
+        self._discovery = None
+        if isinstance(self.backend, WindowsPrinter):
+            from .printer_settings import QUERIES
+            self.printer_combo.configure(state='disabled')
+            self.inspection_error = 'Получение параметров принтера…'
+            self._discovery = QUERIES.submit(self._available, self.backend)
+            self.window.after(20, self._load_printers)
         else:
-            self.problem_var.set("В Windows нет доступных принтеров. Установите драйвер и откройте диалог заново. " + printer_error)
+            self._load_printers()
         self.color_changed()
         if setup_only:
             self.window.title(app.display_text('Поля принтера'))
@@ -156,8 +144,43 @@ class PrintDialog:
         self._poll_job = self.window.after(70, self.poll)
         localize_tree(self.window)
 
+    @staticmethod
+    def _available(backend):
+        names = backend.printers()
+        return names, backend.default() if names else ""
+
+    def _load_printers(self):
+        if self._discovery and not self._discovery.done():
+            self.window.after(40, self._load_printers)
+            return
+        try:
+            printers, default = self._discovery.result() if self._discovery else self._available(self.backend)
+        except Exception as error:
+            self.inspection_error = str(error)
+            self.update_summary()
+            return
+        if not printers:
+            self.inspection_error = "В Windows нет доступных принтеров. Установите драйвер и откройте диалог заново."
+            self.update_summary()
+            return
+        self.printer_combo.values = tuple(printers)
+        self.printer_combo.configure(state='normal')
+        options = self.project.print_options
+        previous = options.get('printer', default)
+        self.printer_var.set(previous if previous in printers else printers[0])
+        saved = options.get('devmode')
+        if saved and self.printer_var.get()==options.get('printer') and not isinstance(self.backend,WindowsPrinter):
+            from .windows_print import restore_devmode
+            try:
+                self.settings=restore_devmode(saved,self.settings)
+                self.inspect_current()
+            except (ValueError,TypeError,AttributeError):pass
+        self.color_var.set(options.get('colour',PRINTER_COLOR))
+        if options.get('icc'):self.icc_var.set(options['icc'])
+
     def destroyed(self, event):
         if event.widget == self.window:
+            if self._discovery:self._discovery.cancel()
             if self._query:self._query.cancel()
             if not self.managed:self.job.cancel()
             if self._poll_job:
@@ -173,7 +196,7 @@ class PrintDialog:
 
     def scope_changed(self, *_):
         side_scope = self.current in ('fronts', 'backs', 'backs_reverse')
-        if side_scope != self._side_scope:
+        if side_scope != self._side_scope and self.printer_var.get():
             self._side_scope = side_scope
             if isinstance(self.backend, WindowsPrinter):
                 from .windows_print import save_devmode
@@ -316,6 +339,9 @@ class PrintDialog:
 
     def color_changed(self, *_):
         if self.color_var.get() == APP_COLOR:
+            if not self.profile_paths:
+                self.profile_paths = {f"{p.name} · {p.parent}": p for p in installed_profiles()}
+                self.profile_combo.values = tuple(self.profile_paths)
             self.icc_box.grid()
         else:
             self.icc_box.grid_remove()

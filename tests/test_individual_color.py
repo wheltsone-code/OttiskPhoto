@@ -44,7 +44,8 @@ class IndividualColorChecks(unittest.TestCase):
         app.individual_color_check.invoke()
         self.assertTrue(app.individual_color_var.get())
         self.assertEqual(app.color_scope_var.get(), "Для выбранного фото")
-        self.assertEqual(app.photos[0].correction, app.correction)
+        self.assertEqual(effective_correction(app.photos[0], app.correction), app.correction)
+        app.photo_curve_button.invoke()
         self.assertEqual([self.pixels(i) for i in (0, 1)], before)
         app.temperature_var.set("25,5")
         app.tint_var.set("-18,5")
@@ -62,6 +63,7 @@ class IndividualColorChecks(unittest.TestCase):
         self.assertFalse(app.individual_color_var.get())
         self.assertEqual(app.color_scope_var.get(), "Для всех фото")
         self.assertEqual(app._number(app.temperature_var), -12.5)
+        app.all_curve_button.invoke()
         app.temperature_var.set("-40,5")
         app.tint_var.set("12,5")
         app.saturation_var.set(-10)
@@ -81,6 +83,9 @@ class IndividualColorChecks(unittest.TestCase):
         self.assertEqual(app.photos[0].correction, Correction(curve=own.curve))
         app.individual_color_check.invoke()
         self.assertIsNone(app.photos[0].correction)
+        self.assertEqual(app.photos[0].curve, own.curve)
+        app.photo_curve_button.invoke()
+        app.reset_curve()
         self.assertIsNone(app.photos[0].curve)
         self.assertEqual(effective_correction(app.photos[0], app.correction), global_color)
         self.assertEqual(app._number(app.temperature_var), -40.5)
@@ -111,8 +116,9 @@ class IndividualColorChecks(unittest.TestCase):
         app.photos[0].curve = own_curve
         before = self.pixels(0)
         app.refresh()
-        self.assertTrue(app.individual_color_var.get())
-        self.assertEqual(app.photos[0].correction.curve, own_curve)
+        self.assertFalse(app.individual_color_var.get())
+        self.assertIsNone(app.photos[0].correction)
+        app.photo_curve_button.invoke()
         self.assertEqual(self.pixels(0), before)
         app.set_individual_color(True)
         self.assertEqual(app.photos[0].correction.curve, own_curve)
@@ -143,6 +149,7 @@ class IndividualColorChecks(unittest.TestCase):
         cell = layout.cells()[0]
         for individual in (False, True):
             app.set_individual_color(individual)
+            app.set_individual_curve(individual)
             for field in ('temperature', 'tint'):
                 for value in (-100, 100):
                     app.temperature_var.set('0')
@@ -183,6 +190,7 @@ class IndividualColorChecks(unittest.TestCase):
     def test_individual_copies_pdf_and_fake_print_keep_full_correction_snapshot(self):
         app = self.app
         app.set_individual_color(True)
+        app.set_individual_curve(True)
         app.temperature_var.set("30,5")
         app.tint_var.set("-15,5")
         app.gamma_var.set("1,2")

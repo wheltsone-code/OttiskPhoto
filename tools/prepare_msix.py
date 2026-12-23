@@ -7,6 +7,10 @@ from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parent.parent
 stage = ROOT / 'build' / 'msix-stage'
+if stage.exists():
+    # Keep the previous staging tree out of a fresh Store package.
+    import time
+    stage.rename(stage.with_name("msix-stage-"+str(time.time_ns())))
 stage.mkdir(parents=True, exist_ok=True)
 app = ROOT / 'dist' / 'OttiskPhoto'
 exe = app / 'OttiskPhoto.exe'

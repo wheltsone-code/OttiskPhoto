@@ -1,6 +1,7 @@
 param(
     [string]$MakeAppx = "$PSScriptRoot\windows-sdk\bin\10.0.26100.0\x64\makeappx.exe",
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [switch]$SkipTestSigning
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
@@ -25,8 +26,10 @@ try {
     # Preserve the independent one-file portable distribution.
     & $python -m PyInstaller --noconfirm --clean .\OttiskPhoto.spec
     if ($LASTEXITCODE -ne 0) { throw 'Portable build failed' }
-    & "$PSScriptRoot\install-test-msix.ps1" -SignOnly
-    if ($LASTEXITCODE -ne 0) { throw 'Test MSIX signing failed' }
+    if (!$SkipTestSigning) {
+        & "$PSScriptRoot\install-test-msix.ps1" -SignOnly
+        if ($LASTEXITCODE -ne 0) { throw 'Test MSIX signing failed' }
+    }
     Get-FileHash $storePackage -Algorithm SHA256
 } finally {
     Pop-Location

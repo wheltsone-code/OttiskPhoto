@@ -18,6 +18,10 @@ def icon(master,kind,size=16,color='#737782'):
         for offset in (0,3,6):line(((2+offset,2+offset),(9+offset,2+offset),(9+offset,9+offset),(2+offset,9+offset),(2+offset,2+offset)))
     elif kind=='book':
         line(((8,3),(5,1),(1,2),(1,13),(5,12),(8,14),(11,12),(15,13),(15,2),(11,1),(8,3),(8,14)))
+    elif kind=='curve':
+        line(((2,1),(2,14),(15,14)));line(((3,12),(6,11),(8,8),(10,4),(14,2)))
+    elif kind=='photo':
+        line(((1,2),(15,2),(15,14),(1,14),(1,2)));line(((2,12),(6,7),(9,10),(12,6),(15,9)))
     elif kind=='trim':
         for x,y,dx,dy in ((1,1,1,1),(15,1,-1,1),(1,15,1,-1),(15,15,-1,-1)):line(((x,y+4*dy),(x,y),(x+4*dx,y)))
     else:
@@ -28,15 +32,15 @@ def icon(master,kind,size=16,color='#737782'):
 
 def install_icons(app):
     pixels=max(16,round(16*float(app.root.tk.call('tk','scaling'))/(96/72)))
-    app._outline_icons={kind:icon(app.root,kind,pixels,'#FD3977' if kind=='grid' else '#737782') for kind in ('grid','paper','size','stack','book','trim','color')}
-    mapping={'Раскладка':'grid','Бумага':'paper','Размер фото':'size','Размер изделия после реза':'size','Размер страницы':'book','Тираж':'stack'}
+    app._outline_icons={kind:icon(app.root,kind,pixels,'#FD3977' if kind=='grid' else '#737782') for kind in ('grid','paper','size','stack','book','trim','color','curve','photo')}
+    mapping={'Фото':'photo','Поля и размещение':'trim','Вывод · ppi':'stack','Раскладка':'grid','Бумага':'paper','Размер фото':'size','Размер изделия после реза':'size','Размер страницы':'book','Тираж':'stack'}
     def visit(widget):
         if isinstance(widget,ttk.Label):
             kind=mapping.get(str(widget.cget('text')))
             if kind:widget.configure(image=app._outline_icons[kind],compound='left',padding=(0,0,4,0))
         for child in widget.winfo_children():visit(child)
     visit(app.settings_inner)
-    for section,kind in ((app.trim_section,'trim'),(app.color_section,'color')):
+    for section,kind in ((app.trim_section,'trim'),(app.color_section,'color'),(app.curves_section,'curve')):
         header=section.header
         def draw(event=None,widget=header,k=kind):
             widget.delete('outline_icon')

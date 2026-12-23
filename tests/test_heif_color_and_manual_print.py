@@ -97,6 +97,54 @@ class ManualPrintTests(unittest.TestCase):
 
 
 class PrintColourOwnershipTests(unittest.TestCase):
+    def test_printfab_driver_owns_colour_without_windows_icm(self):
+        import pywintypes
+        dm = pywintypes.DEVMODEType(8)
+        dm.DriverData = b'vendor!!'
+        backend = WindowsPrinter()
+        dc, gdi = Mock(), Mock()
+        dc.GetHandleOutput.return_value = 123
+        dc.GetDeviceCaps.side_effect = {88:254,90:254,110:1000,111:1500,112:0,113:0,8:1000,10:1500}.__getitem__
+        gdi.SetICMMode.return_value = 1
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'page.bmp'
+            Image.new('RGB', (20, 30), 'red').save(path)
+            with patch.object(backend, '_is_printfab', return_value=True), \
+                 patch.object(backend, '_dc', return_value=dc) as create, \
+                 patch('illusive_print.windows_print.ctypes.WinDLL', return_value=gdi), \
+                 patch('PIL.ImageWin.Dib'):
+                backend.submit('Queue', dm, [path], Layout(paper_width=100, paper_height=150), False, 'Colour')
+            self.assertEqual([call.args for call in gdi.SetICMMode.call_args_list], [(123, 1), (123, 1)])
+            self.assertEqual(create.call_args.args[1].ICMMethod, 3)
+
+    def test_printfab_detection_uses_driver_not_queue_name(self):
+        backend = WindowsPrinter()
+        with patch.object(backend, '_open', return_value='handle'), \
+             patch.object(backend.api, 'GetPrinter', return_value={'pDriverName': 'PrintFab Pro'}), \
+             patch.object(backend.api, 'ClosePrinter') as close:
+            self.assertTrue(backend._is_printfab('Renamed queue'))
+            close.assert_called_once_with('handle')
+
+    def test_printfab_application_colour_falls_back_to_icm_off(self):
+        import pywintypes
+        dm = pywintypes.DEVMODEType(8)
+        dm.DriverData = b'vendor!!'
+        backend = WindowsPrinter()
+        dc, gdi = Mock(), Mock()
+        dc.GetHandleOutput.return_value = 123
+        dc.GetDeviceCaps.side_effect = {88:254,90:254,110:1000,111:1500,112:0,113:0,8:1000,10:1500}.__getitem__
+        gdi.SetICMMode.side_effect = [0, 1, 1]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'page.bmp'
+            Image.new('RGB', (20, 30), 'red').save(path)
+            with patch.object(backend, '_is_printfab', return_value=True), \
+                 patch.object(backend, '_dc', return_value=dc) as create, \
+                 patch('illusive_print.windows_print.ctypes.WinDLL', return_value=gdi), \
+                 patch('PIL.ImageWin.Dib'):
+                backend.submit('Queue', dm, [path], Layout(paper_width=100, paper_height=150), True, 'Colour')
+        self.assertEqual([call.args for call in gdi.SetICMMode.call_args_list], [(123, 4), (123, 1), (123, 1)])
+        self.assertEqual(create.call_args.args[1].ICMMethod, 1)
+
     def test_colour_mode_is_restored_after_startpage_before_each_bitmap(self):
         import pywintypes
         dm=pywintypes.DEVMODEType(8);dm.DriverData=b'vendor!!'

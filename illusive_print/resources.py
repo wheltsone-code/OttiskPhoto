@@ -20,21 +20,28 @@ class Memory:
     process: int
 
 
+if os.name == 'nt':
+    from ctypes import wintypes
+
+    class Status(ctypes.Structure):
+        _fields_ = [('length', wintypes.DWORD), ('load', wintypes.DWORD)] + [(n, ctypes.c_ulonglong) for n in
+            ('total', 'available', 'page_total', 'page_available', 'virtual', 'virtual_available', 'extended')]
+
+    class Counters(ctypes.Structure):
+        _fields_ = [('cb', wintypes.DWORD), ('faults', wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in
+            ('peak', 'working', 'pool_peak', 'pool', 'nonpool_peak', 'nonpool', 'page', 'page_peak')]
+
+    # Bind once, not once per thumbnail or memory-budget check.
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi = ctypes.WinDLL('psapi', use_last_error=True)
+    psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+
+
 def memory_snapshot():
     if os.name == 'nt':
-        from ctypes import wintypes
-        class Status(ctypes.Structure):
-            _fields_ = [('length', wintypes.DWORD), ('load', wintypes.DWORD)] + [(n, ctypes.c_ulonglong) for n in
-                ('total', 'available', 'page_total', 'page_available', 'virtual', 'virtual_available', 'extended')]
-        class Counters(ctypes.Structure):
-            _fields_ = [('cb', wintypes.DWORD), ('faults', wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in
-                ('peak', 'working', 'pool_peak', 'pool', 'nonpool_peak', 'nonpool', 'page', 'page_peak')]
         status = Status(); status.length = ctypes.sizeof(status)
         counters = Counters(); counters.cb = ctypes.sizeof(counters)
-        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel.GetCurrentProcess.restype = wintypes.HANDLE
-        psapi = ctypes.WinDLL('psapi', use_last_error=True)
-        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
         if kernel.GlobalMemoryStatusEx(ctypes.byref(status)):
             psapi.GetProcessMemoryInfo(kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb)
             return Memory(status.total, status.available, counters.working)

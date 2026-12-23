@@ -44,7 +44,7 @@ class ProductionUITests(unittest.TestCase):
             self.assertFalse(a.production_box.winfo_ismapped())
             for opened in (True,False,True,False):
                 a.layout_advanced.set_open(opened);self.root.update()
-                gap=a.bleed_section.winfo_rooty()-(a.layout_advanced.winfo_rooty()+a.layout_advanced.winfo_height())
+                gap=a.production_hint.winfo_rooty()-(a.layout_advanced.winfo_rooty()+a.layout_advanced.winfo_height())
                 self.assertGreaterEqual(gap,0);self.assertLess(gap,15)
 
     def test_collapsed_bleed_header_shows_actual_values_and_units(self):
@@ -89,15 +89,16 @@ class ProductionUITests(unittest.TestCase):
         a=self.app
         for mode in ('Открытка со сгибом','Буклет','Открытка со сгибом'):
             a.mode_var.set(mode);a.refresh();self.root.update()
+            a.show_tool(3);self.root.update()
             self.assertTrue(a.bleed_section.winfo_ismapped())
-            self.assertEqual(a.bleed_section.master,a.settings_inner)
+            self.assertEqual(a.bleed_section.master,a.pages[3])
             a.bleed_section.set_open(False);self.root.update()
             closed_y=a.trim_section.winfo_y()
             a.bleed_section.toggle();self.root.update()
             self.assertGreater(a.trim_section.winfo_y(),closed_y)
-            self.assertGreaterEqual(a.bleed_section.winfo_y(),a.spacing.winfo_y()+a.spacing.winfo_height())
-            if mode=='Открытка со сгибом':
-                self.assertGreaterEqual(a.bleed_section.winfo_y(),a.panel_box.winfo_y()+a.panel_box.winfo_height())
+            self.assertGreaterEqual(a.trim_section.winfo_y(),a.bleed_section.winfo_y()+a.bleed_section.winfo_height())
+            self.assertFalse(a.spacing.winfo_ismapped())
+            self.assertFalse(a.panel_box.winfo_ismapped())
             self.assertTrue(all(e.winfo_ismapped() for e in a.bleed_entries))
             self.assertTrue(a.bleed_lock_check.winfo_ismapped())
             a.bleed_section.toggle();self.root.update()
@@ -151,6 +152,9 @@ class ProductionUITests(unittest.TestCase):
         self.assertEqual(errors,[])
         self.assertEqual(len(a.booklet_leaves),2)
         self.assertEqual(len(a._booklet_cards),4)
+        self.assertTrue(a.pages[0].winfo_ismapped())
+        a.show_tool(2)
+        self.root.update_idletasks()
         self.assertTrue(a.color_section.winfo_ismapped())
 
     def test_repeat_numeric_draft_lock_and_scroll_collapse(self):
